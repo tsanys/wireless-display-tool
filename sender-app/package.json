@@ -11,12 +11,12 @@
     "i18n:check": "node scripts/check-i18n.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2",
+    "@tauri-apps/api": "~2.12.0",
     "@tauri-apps/plugin-opener": "^2",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2",
+    "@tauri-apps/cli": "~2.12.0",
     "@types/qrcode": "^1.5.6",
     "typescript": "~7.0.2",
     "vite": "^8.4.1"
