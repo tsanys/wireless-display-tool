@@ -3,7 +3,9 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#081214"
+    android:background="@color/bg"
+    android:clipChildren="false"
+    android:clipToPadding="false"
     android:keepScreenOn="true">
 
     <org.webrtc.SurfaceViewRenderer
@@ -17,10 +19,12 @@
         android:layout_height="match_parent"
         android:background="@drawable/bg_receiver"
         android:orientation="vertical"
-        android:paddingStart="56dp"
-        android:paddingTop="42dp"
-        android:paddingEnd="56dp"
-        android:paddingBottom="42dp">
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:paddingStart="40dp"
+        android:paddingTop="32dp"
+        android:paddingEnd="40dp"
+        android:paddingBottom="32dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -28,23 +32,20 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <TextView
+            <ImageView
                 android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:background="@drawable/bg_brand_mark"
-                android:gravity="center"
-                android:text="W"
-                android:textColor="#081214"
-                android:textSize="21sp"
-                android:textStyle="bold" />
+                android:contentDescription="@null"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_wdt_mark" />
 
             <TextView
                 android:id="@+id/title_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="16dp"
-                android:textColor="#F1F4F2"
-                android:textSize="20sp"
+                android:layout_marginStart="12dp"
+                android:textColor="@color/text_primary"
+                android:textSize="24sp"
                 android:textStyle="bold" />
 
             <Space
@@ -56,28 +57,34 @@
                 android:id="@+id/setup_status_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:minHeight="44dp"
-                android:background="@drawable/bg_status_chip"
+                android:minHeight="52dp"
+                android:background="@drawable/bg_status_ready"
                 android:gravity="center"
-                android:paddingStart="18dp"
-                android:paddingEnd="18dp"
-                android:textColor="#78D5CB"
-                android:textSize="15sp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:maxWidth="300dp"
+                android:maxLines="2"
+                android:textColor="@color/text_primary"
+                android:textSize="24sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/setup_content"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="34dp"
+            android:layout_marginTop="24dp"
             android:layout_weight="1"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <LinearLayout
+                android:id="@+id/setup_intro"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="64dp"
+                android:layout_marginEnd="48dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -88,7 +95,7 @@
                     android:ellipsize="end"
                     android:maxLines="3"
                     android:text="@string/setup_headline_ready"
-                    android:textColor="#F1F4F2"
+                    android:textColor="@color/text_primary"
                     android:textSize="44sp"
                     android:textStyle="bold" />
 
@@ -97,40 +104,37 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="18dp"
-                    android:ellipsize="end"
                     android:lineSpacingExtra="5dp"
-                    android:maxLines="5"
                     android:text="@string/setup_desc_ready"
-                    android:textColor="#AEBBB9"
-                    android:textSize="18sp" />
-
-                <View
-                    android:layout_width="76dp"
-                    android:layout_height="4dp"
-                    android:layout_marginTop="28dp"
-                    android:background="#E9A62F" />
+                    android:textColor="@color/text_secondary"
+                    android:textSize="24sp" />
             </LinearLayout>
 
             <ScrollView
-                android:layout_width="560dp"
+                android:id="@+id/connection_panel"
+                android:layout_width="480dp"
                 android:layout_height="match_parent"
                 android:background="@drawable/bg_setup_panel"
                 android:fillViewport="true"
                 android:focusable="false"
                 android:focusableInTouchMode="false"
-                android:padding="30dp">
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:padding="24dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
                     android:orientation="vertical">
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/panel_connect_title"
-                        android:textColor="#F1F4F2"
-                        android:textSize="28sp"
+                        android:textColor="@color/text_primary"
+                        android:textSize="32sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -138,14 +142,16 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:textColor="#AEBBB9"
-                        android:textSize="16sp" />
+                        android:textColor="@color/text_secondary"
+                        android:textSize="24sp" />
 
                     <LinearLayout
                         android:id="@+id/sender_list"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="20dp"
+                        android:clipChildren="false"
+                        android:clipToPadding="false"
                         android:orientation="vertical" />
 
                     <Button
@@ -158,7 +164,7 @@
                         android:minHeight="58dp"
                         android:textAllCaps="false"
                         android:textColor="@color/selector_secondary_text"
-                        android:textSize="16sp" />
+                        android:textSize="24sp" />
 
                     <LinearLayout
                         android:id="@+id/pairing_section"
@@ -173,14 +179,14 @@
                             android:layout_height="1dp"
                             android:layout_marginTop="12dp"
                             android:layout_marginBottom="24dp"
-                            android:background="#3650574F" />
+                            android:background="@color/border" />
 
                         <TextView
                             android:id="@+id/selected_sender_text"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:textColor="#F1F4F2"
-                            android:textSize="22sp"
+                            android:textColor="@color/text_primary"
+                            android:textSize="28sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -188,8 +194,8 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             android:text="@string/token_hint"
-                            android:textColor="#AEBBB9"
-                            android:textSize="15sp" />
+                            android:textColor="@color/text_secondary"
+                            android:textSize="24sp" />
 
                         <EditText
                             android:id="@+id/token_input"
@@ -205,11 +211,11 @@
                             android:inputType="number"
                             android:letterSpacing="0.12"
                             android:maxLength="6"
-                            android:minHeight="76dp"
+                            android:minHeight="84dp"
                             android:singleLine="true"
-                            android:textColor="#F1F4F2"
-                            android:textColorHint="#73827F"
-                            android:textSize="30sp"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_secondary"
+                            android:textSize="40sp"
                             android:textStyle="bold" />
 
                         <Button
@@ -219,11 +225,11 @@
                             android:layout_marginTop="12dp"
                             android:background="@drawable/selector_primary_button"
                             android:focusable="true"
-                            android:minHeight="62dp"
+                            android:minHeight="72dp"
                             android:text="@string/btn_connect_selected"
                             android:textAllCaps="false"
                             android:textColor="@color/selector_primary_text"
-                            android:textSize="17sp"
+                            android:textSize="24sp"
                             android:textStyle="bold" />
 
                         <Button
@@ -233,11 +239,11 @@
                             android:layout_marginTop="8dp"
                             android:background="@drawable/selector_tertiary_button"
                             android:focusable="true"
-                            android:minHeight="54dp"
+                            android:minHeight="62dp"
                             android:text="@string/btn_change_sender"
                             android:textAllCaps="false"
                             android:textColor="@color/selector_secondary_text"
-                            android:textSize="15sp" />
+                            android:textSize="24sp" />
                     </LinearLayout>
 
                     <Button
@@ -247,11 +253,11 @@
                         android:layout_marginTop="12dp"
                         android:background="@drawable/selector_tertiary_button"
                         android:focusable="true"
-                        android:minHeight="54dp"
+                        android:minHeight="62dp"
                         android:text="@string/btn_manual_show"
                         android:textAllCaps="false"
                         android:textColor="@color/selector_secondary_text"
-                        android:textSize="15sp" />
+                        android:textSize="24sp" />
 
                     <LinearLayout
                         android:id="@+id/manual_section"
@@ -265,8 +271,8 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="@string/receiver_name_label"
-                            android:textColor="#D4DEDC"
-                            android:textSize="14sp"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="24sp"
                             android:textStyle="bold" />
 
                         <EditText
@@ -278,12 +284,12 @@
                             android:imeOptions="actionDone"
                             android:inputType="textCapWords"
                             android:maxLength="32"
-                            android:minHeight="58dp"
+                            android:minHeight="64dp"
                             android:paddingStart="18dp"
                             android:paddingEnd="18dp"
                             android:singleLine="true"
-                            android:textColor="#F1F4F2"
-                            android:textSize="16sp" />
+                            android:textColor="@color/text_primary"
+                            android:textSize="24sp" />
 
                         <Button
                             android:id="@+id/btn_save_receiver_name"
@@ -292,29 +298,33 @@
                             android:layout_marginTop="8dp"
                             android:background="@drawable/selector_secondary_button"
                             android:focusable="true"
-                            android:minHeight="54dp"
+                            android:minHeight="60dp"
                             android:text="@string/btn_save_name"
                             android:textAllCaps="false"
                             android:textColor="@color/selector_secondary_text"
-                            android:textSize="15sp" />
+                            android:textSize="24sp" />
 
                         <CheckBox
                             android:id="@+id/chk_low_latency"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="18dp"
+                            android:background="@drawable/selector_tertiary_button"
+                            android:buttonTint="@color/selector_checkbox_tint"
                             android:focusable="true"
-                            android:minHeight="50dp"
-                            android:textColor="#F1F4F2"
-                            android:textSize="14sp" />
+                            android:minHeight="56dp"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:textColor="@color/text_primary"
+                            android:textSize="24sp" />
 
                         <TextView
                             android:id="@+id/manual_label"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="18dp"
-                            android:textColor="#D4DEDC"
-                            android:textSize="14sp"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="24sp"
                             android:textStyle="bold" />
 
                         <EditText
@@ -327,13 +337,13 @@
                             android:imeOptions="actionDone"
                             android:importantForAutofill="no"
                             android:inputType="text"
-                            android:minHeight="60dp"
+                            android:minHeight="64dp"
                             android:paddingStart="18dp"
                             android:paddingEnd="18dp"
                             android:singleLine="true"
-                            android:textColor="#F1F4F2"
-                            android:textColorHint="#73827F"
-                            android:textSize="16sp" />
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_secondary"
+                            android:textSize="24sp" />
 
                         <Button
                             android:id="@+id/btn_connect_manual"
@@ -342,10 +352,10 @@
                             android:layout_marginTop="10dp"
                             android:background="@drawable/selector_secondary_button"
                             android:focusable="true"
-                            android:minHeight="58dp"
+                            android:minHeight="64dp"
                             android:textAllCaps="false"
                             android:textColor="@color/selector_secondary_text"
-                            android:textSize="16sp" />
+                            android:textSize="24sp" />
                     </LinearLayout>
                 </LinearLayout>
             </ScrollView>
@@ -354,11 +364,14 @@
 
     <LinearLayout
         android:id="@+id/session_panel"
-        android:layout_width="620dp"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|start"
-        android:layout_marginStart="56dp"
-        android:layout_marginBottom="48dp"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:layout_marginStart="40dp"
+        android:layout_marginEnd="40dp"
+        android:layout_marginBottom="32dp"
         android:background="@drawable/bg_session_panel"
         android:orientation="vertical"
         android:padding="24dp"
@@ -368,6 +381,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:orientation="horizontal">
 
             <TextView
@@ -375,32 +390,32 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:textColor="#78D5CB"
-                android:textSize="20sp"
+                android:textColor="@color/text_primary"
+                android:textSize="24sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/session_badge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:textColor="#E9A62F"
-                android:textSize="14sp"
+                android:textColor="@color/text_primary"
+                android:textSize="24sp"
                 android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btn_hide_session"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="14dp"
                 android:background="@drawable/selector_tertiary_button"
-                android:contentDescription="Sembunyikan panel sesi"
+                android:contentDescription="@string/btn_hide_session_description"
                 android:focusable="true"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
-                android:text="×"
+                android:text="@string/btn_hide_session_label"
                 android:textAllCaps="false"
                 android:textColor="@color/selector_secondary_text"
-                android:textSize="23sp" />
+                android:textSize="24sp" />
         </LinearLayout>
 
         <TextView
@@ -410,8 +425,8 @@
             android:layout_marginTop="8dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#D4DEDC"
-            android:textSize="16sp" />
+            android:textColor="@color/text_secondary"
+            android:textSize="24sp" />
 
         <TextView
             android:id="@+id/audio_text"
@@ -420,8 +435,8 @@
             android:layout_marginTop="6dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#78D5CB"
-            android:textSize="14sp" />
+            android:textColor="@color/text_secondary"
+            android:textSize="24sp" />
 
         <TextView
             android:id="@+id/tier_text"
@@ -430,8 +445,8 @@
             android:layout_marginTop="6dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#879693"
-            android:textSize="12sp" />
+            android:textColor="@color/text_secondary"
+            android:textSize="20sp" />
 
         <TextView
             android:id="@+id/stats_text"
@@ -440,8 +455,8 @@
             android:layout_marginTop="5dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#879693"
-            android:textSize="12sp" />
+            android:textColor="@color/text_secondary"
+            android:textSize="20sp" />
 
         <Button
             android:id="@+id/btn_disconnect"
@@ -450,11 +465,11 @@
             android:layout_marginTop="18dp"
             android:background="@drawable/selector_secondary_button"
             android:focusable="true"
-            android:minHeight="56dp"
+            android:minHeight="64dp"
             android:text="@string/btn_disconnect_label"
             android:textAllCaps="false"
             android:textColor="@color/selector_secondary_text"
-            android:textSize="15sp" />
+            android:textSize="24sp" />
     </LinearLayout>
 
 </FrameLayout>

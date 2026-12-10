@@ -15,7 +15,9 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.wdt.receiver.device.DeviceCapability
@@ -94,6 +96,9 @@ class MainActivity : Activity() {
     private lateinit var btnSaveReceiverName: Button
     private lateinit var manualSection: View
     private lateinit var pairingSection: View
+    private lateinit var setupContent: LinearLayout
+    private lateinit var setupIntro: LinearLayout
+    private lateinit var connectionPanel: ScrollView
     private lateinit var selectedSenderText: TextView
     private lateinit var receiverNameInput: EditText
     private lateinit var panelSetup: View
@@ -164,11 +169,16 @@ class MainActivity : Activity() {
         btnSaveReceiverName = findViewById(R.id.btn_save_receiver_name)
         manualSection = findViewById(R.id.manual_section)
         pairingSection = findViewById(R.id.pairing_section)
+        setupContent = findViewById(R.id.setup_content)
+        setupIntro = findViewById(R.id.setup_intro)
+        connectionPanel = findViewById(R.id.connection_panel)
         selectedSenderText = findViewById(R.id.selected_sender_text)
         receiverNameInput = findViewById(R.id.receiver_name_input)
         panelSetup = findViewById(R.id.panel_setup)
         sessionPanel = findViewById(R.id.session_panel)
         videoRenderer = findViewById(R.id.video_renderer)
+        configureSetupLayout()
+        configureSessionPanel()
 
         findViewById<TextView>(R.id.title_text).text = getString(R.string.app_title)
         findViewById<TextView>(R.id.manual_label).text = getString(R.string.manual_label)
@@ -250,10 +260,23 @@ class MainActivity : Activity() {
         manualInput.setOnClickListener { openKeyboard(manualInput) }
         tokenInput.setOnFocusChangeListener { _, hasFocus ->
             if (!hasFocus) tokenInput.showSoftInputOnFocus = false
+            applyFocusScale(tokenInput, hasFocus)
         }
         manualInput.setOnFocusChangeListener { _, hasFocus ->
             if (!hasFocus) manualInput.showSoftInputOnFocus = false
+            applyFocusScale(manualInput, hasFocus)
         }
+        listOf(
+            btnConnectManual,
+            btnRetry,
+            btnManualToggle,
+            btnDisconnect,
+            btnHideSession,
+            btnConnectSelected,
+            btnChangeSender,
+            btnSaveReceiverName,
+            chkLowLatency,
+        ).forEach(::installDpadFocus)
         tokenInput.setOnKeyListener { _, keyCode, event ->
             if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                 btnConnectSelected.requestFocus()
@@ -378,11 +401,13 @@ class MainActivity : Activity() {
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                textSize = 16f
+                textSize = 24f
                 setTextColor(resources.getColorStateList(R.color.selector_secondary_text))
                 setBackgroundResource(R.drawable.selector_device_button)
-                minHeight = dp(70)
-                setPadding(dp(20), dp(10), dp(20), dp(10))
+                installDpadFocus(this)
+                minHeight = dp(96)
+                setPadding(dp(20), dp(14), dp(20), dp(14))
+                setLineSpacing(dp(2).toFloat(), 1f)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -775,7 +800,86 @@ class MainActivity : Activity() {
         btnSaveReceiverName.requestFocus()
     }
 
+    private fun configureSetupLayout() {
+        val widthDp = resources.configuration.screenWidthDp
+        val heightDp = resources.configuration.screenHeightDp
+        val stacked = widthDp < 960
+
+        setupContent.orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        setupContent.gravity = if (stacked) Gravity.TOP else Gravity.CENTER_VERTICAL
+
+        val introParams = setupIntro.layoutParams as LinearLayout.LayoutParams
+        if (stacked) {
+            introParams.width = LinearLayout.LayoutParams.MATCH_PARENT
+            introParams.height = LinearLayout.LayoutParams.WRAP_CONTENT
+            introParams.weight = 0f
+            introParams.marginEnd = 0
+            introParams.bottomMargin = dp(if (heightDp < 540) 12 else 20)
+            setupHeadline.textSize = if (widthDp < 520) 34f else 36f
+            setupDescription.textSize = 24f
+        } else {
+            introParams.width = 0
+            introParams.height = LinearLayout.LayoutParams.WRAP_CONTENT
+            introParams.weight = 1f
+            introParams.marginEnd = dp(48)
+            introParams.bottomMargin = 0
+            setupHeadline.textSize = 44f
+            setupDescription.textSize = 24f
+        }
+        setupIntro.layoutParams = introParams
+
+        val connectionParams = connectionPanel.layoutParams as LinearLayout.LayoutParams
+        if (stacked) {
+            connectionParams.width = LinearLayout.LayoutParams.MATCH_PARENT
+            connectionParams.height = 0
+            connectionParams.weight = 1f
+        } else {
+            connectionParams.width = dp(480)
+            connectionParams.height = LinearLayout.LayoutParams.MATCH_PARENT
+            connectionParams.weight = 0f
+        }
+        connectionPanel.layoutParams = connectionParams
+        val panelInset = when {
+            widthDp < 520 -> dp(18)
+            widthDp < 960 -> dp(28)
+            else -> dp(40)
+        }
+        val verticalInset = if (heightDp < 540) dp(18) else dp(30)
+        panelSetup.setPadding(panelInset, verticalInset, panelInset, verticalInset)
+        connectionPanel.setPadding(dp(if (stacked) 18 else 24), dp(20), dp(if (stacked) 18 else 24), dp(20))
+        setupStatusText.maxWidth = dp(if (widthDp < 520) 210 else 300)
+        setupStatusText.maxLines = 2
+        setupStatusText.textSize = 24f
+    }
+
+    private fun configureSessionPanel() {
+        val widthDp = resources.configuration.screenWidthDp
+        val heightDp = resources.configuration.screenHeightDp
+        val margin = dp(if (widthDp < 520) 16 else 32)
+        val availableWidth = resources.displayMetrics.widthPixels - margin * 2
+        val maxWidth = dp(if (widthDp < 520) 520 else 620)
+        val params = sessionPanel.layoutParams as FrameLayout.LayoutParams
+        params.width = minOf(maxWidth, availableWidth)
+        params.marginStart = margin
+        params.marginEnd = margin
+        params.bottomMargin = dp(if (heightDp < 540) 18 else 32)
+        sessionPanel.layoutParams = params
+        if (widthDp < 520) sessionPanel.setPadding(dp(18), dp(18), dp(18), dp(18))
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun installDpadFocus(view: View) {
+        view.setOnFocusChangeListener { focusedView, hasFocus ->
+            applyFocusScale(focusedView, hasFocus)
+        }
+    }
+
+    private fun applyFocusScale(view: View, hasFocus: Boolean) {
+        val scale = if (hasFocus) 1.03f else 1f
+        view.scaleX = scale
+        view.scaleY = scale
+    }
 
     private fun setStatus(newState: UiState, message: String, paused: Boolean = false) {
         // Pertahanan: WebRTC/OkHttp bisa memanggil callback dari thread lain.
@@ -800,15 +904,19 @@ class MainActivity : Activity() {
         }
         statusText.text = getString(R.string.status_fmt, friendly)
         setupStatusText.text = friendly
-        sessionBadge.text = if (paused) getString(R.string.status_paused) else friendly
-        val color = when (newState) {
-            UiState.CONNECTED -> 0xFF52D3C6.toInt()
-            UiState.ERROR -> 0xFFFF7E79.toInt()
-            UiState.CONNECTING -> 0xFFF2B84B.toInt()
-            UiState.SCANNING -> 0xFF52D3C6.toInt()
+        sessionBadge.visibility = View.GONE
+        val statusBackground = when (newState) {
+            UiState.CONNECTED -> R.drawable.bg_status_connected
+            UiState.ERROR -> R.drawable.bg_status_error
+            UiState.CONNECTING -> R.drawable.bg_status_connecting
+            UiState.SCANNING -> R.drawable.bg_status_ready
         }
-        statusText.setTextColor(color)
-        setupStatusText.setTextColor(color)
+        statusText.setTextColor(resources.getColor(R.color.text_primary))
+        setupStatusText.setTextColor(resources.getColor(R.color.text_primary))
+        setupStatusText.setBackgroundResource(statusBackground)
+        setupDescription.setTextColor(
+            resources.getColor(if (newState == UiState.ERROR) R.color.text_primary else R.color.text_secondary),
+        )
         when (newState) {
             UiState.SCANNING -> {
                 setupHeadline.text = getString(R.string.setup_headline_ready)

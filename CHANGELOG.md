@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-11
+
+### Changed
+
+- Redesigned the sender and Android TV interfaces around the Tembaga graphite,
+  copper, and patina palette, with responsive sender layouts and clearer remote
+  focus states.
+- Added a shared WDT monitor-and-signal mark to the sender, desktop app bundle,
+  Android TV app, and TV launcher banner.
+
+### Fixed
+
+- Keep the sender help dialog usable in browser preview without the native
+  Tauri bridge, and show a localized firewall fallback instead of a raw error.
+- Give sender select controls a consistent chevron and reserved right padding.
+
 ## [0.1.1] - 2026-11-26
 
 Maintenance release for the sender and receiver applications.
@@ -87,7 +103,8 @@ Android TV over the LAN via WebRTC.
 - Extended display remains experimental (macOS virtual display).
 - TalkBack and glass-to-glass lip-sync are not yet verified.
 
-[Unreleased]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/tsanys/wireless-display-tool/releases/tag/v0.1.0
 [0.1.0-rc1]: https://github.com/tsanys/wireless-display-tool/releases/tag/v0.1.0-rc1

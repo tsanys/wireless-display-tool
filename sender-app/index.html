@@ -3,8 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="dark" />
     <title>WDT Sender</title>
+    <link rel="icon" type="image/svg+xml" href="/src/assets/wdt-mark.svg" />
     <link rel="stylesheet" href="/src/styles.css" />
     <script type="module" src="/src/main.ts"></script>
   </head>
@@ -12,43 +13,40 @@
     <div class="app-shell">
       <header class="app-header">
         <a class="brand" href="#main-content" aria-label="WDT Sender">
-          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span><strong>WDT</strong><small>Sender</small></span>
+          <img class="brand-mark" src="/src/assets/wdt-mark.svg" alt="" aria-hidden="true" width="32" height="32" />
+          <strong>WDT</strong><span>Sender</span>
         </a>
         <div class="header-actions">
           <div id="service-pill" class="service-state pending" role="status">
             <span class="state-dot" aria-hidden="true"></span>
             <span id="service-label">Menyiapkan koneksi…</span>
           </div>
-          <button id="btn-help" class="icon-button" type="button" aria-label="Bantuan">?</button>
+          <button id="btn-help" class="icon-button" type="button"><span aria-hidden="true">?</span><span class="sr-only">Bantuan</span></button>
         </div>
       </header>
 
       <main id="main-content" class="workspace">
         <section class="session-stage" aria-labelledby="session-title">
           <div class="session-heading">
-            <p id="session-kicker" class="eyebrow">Belum ada TV terhubung</p>
+            <p id="session-kicker" class="session-state">Belum ada TV terhubung</p>
             <h1 id="session-title">Hubungkan TV untuk memulai</h1>
             <p id="session-description" class="lead">Buka WDT Receiver di TV pada jaringan yang sama.</p>
           </div>
 
           <section class="pairing-ticket" aria-labelledby="pairing-heading">
             <div class="pairing-copy">
-              <p class="ticket-label">Kode laptop ini</p>
-              <h2 id="pairing-heading">Masukkan di TV</h2>
-              <output id="pairing-token" class="pairing-code" aria-label="Kode pairing">••••••</output>
+              <p class="ticket-label">Kode pairing · laptop ini</p>
+              <h2 id="pairing-heading">Masukkan kode ini di TV</h2>
+              <output id="pairing-token" class="pairing-code" aria-labelledby="pairing-heading">••••••</output>
               <p>Kode baru dibuat setiap kali WDT Sender dibuka.</p>
               <button id="btn-copy-pairing" class="text-button light" type="button">Salin detail koneksi</button>
             </div>
-            <div class="qr-frame" aria-label="QR pairing"><canvas id="qr-canvas"></canvas></div>
+            <div class="qr-frame" aria-labelledby="pairing-heading"><canvas id="qr-canvas"></canvas></div>
           </section>
 
           <section class="receiver-section" aria-labelledby="receiver-heading">
             <div class="section-heading inline">
-              <div>
-                <p class="section-index">01</p>
-                <h2 id="receiver-heading">Pilih TV</h2>
-              </div>
+              <h2 id="receiver-heading">TV di jaringan ini</h2>
               <button id="btn-pairing" class="text-button" type="button">Detail pairing</button>
             </div>
             <div id="receiver-list" class="receiver-list" aria-live="polite"></div>
@@ -60,11 +58,8 @@
 
           <section class="session-summary" aria-labelledby="summary-heading">
             <div class="section-heading inline">
-              <div>
-                <p class="section-index">03</p>
-                <h2 id="summary-heading">Ringkasan sesi</h2>
-              </div>
-              <div class="screen-status" aria-label="Status TV">
+              <h2 id="summary-heading">Ringkasan sesi</h2>
+              <div class="screen-status" aria-labelledby="tv-screen-label tv-device-label">
                 <span class="screen-glyph" aria-hidden="true"></span>
                 <span><strong id="tv-screen-label">Menunggu TV</strong><small id="tv-device-label">TV tujuan</small></span>
               </div>
@@ -81,21 +76,15 @@
             <span class="live-indicator">LIVE</span><span id="mirror-stats">Menyiapkan statistik…</span>
           </div>
 
-          <div class="session-actions">
-            <button id="btn-start" class="primary-button" type="button"><span id="start-label">Mulai berbagi</span><span aria-hidden="true">→</span></button>
-            <button id="btn-stop" class="danger-button" type="button" hidden>Hentikan berbagi</button>
-          </div>
         </section>
 
-        <aside class="control-panel" aria-label="Pengaturan sesi">
+        <aside class="control-panel" aria-labelledby="session-settings-heading">
           <div class="panel-heading">
-            <p class="eyebrow">Kontrol sesi</p>
-            <h2>Siapkan tampilan</h2>
-            <p>Pengaturan penting tetap terlihat. Opsi teknis disimpan di bagian lanjutan.</p>
+            <h2 id="session-settings-heading">Pengaturan sesi</h2>
           </div>
 
           <section class="control-section" aria-labelledby="display-heading">
-            <div class="control-title"><span>02</span><h3 id="display-heading">Tampilan</h3></div>
+            <div class="control-title"><h3 id="display-heading">Tampilan</h3></div>
             <div class="segmented-control">
               <label><input type="radio" name="display-mode" value="mirror" checked /><span>Cerminkan</span></label>
               <label id="extended-option" hidden><input type="radio" name="display-mode" value="extended" /><span>Layar tambahan <em id="extended-badge">Eksperimental</em></span></label>
@@ -109,7 +98,7 @@
           </section>
 
           <section class="control-section" aria-labelledby="audio-heading">
-            <div class="control-title"><span>03</span><h3 id="audio-heading">Suara keluar dari</h3></div>
+            <div class="control-title"><h3 id="audio-heading">Suara keluar dari</h3></div>
             <div class="option-grid">
               <label><input type="radio" name="audio-route" value="laptop" checked /><span><strong>Laptop</strong><small>Paling stabil</small></span></label>
               <label><input type="radio" name="audio-route" value="tv" /><span><strong>TV</strong><small>Ikuti layar</small></span></label>
@@ -141,11 +130,18 @@
       </main>
     </div>
 
+    <footer class="action-dock">
+      <div class="session-actions">
+        <button id="btn-start" class="primary-button" type="button"><span id="start-label">Mulai berbagi</span></button>
+        <button id="btn-stop" class="danger-button" type="button" hidden>Hentikan berbagi</button>
+      </div>
+    </footer>
+
     <dialog id="pairing-dialog">
       <form method="dialog" class="dialog-card">
-        <button class="dialog-close" aria-label="Tutup">×</button>
-        <p class="eyebrow">Detail pairing</p>
-        <h2>Hubungkan receiver secara manual</h2>
+        <button class="dialog-close">Tutup</button>
+        <h2>Detail pairing</h2>
+        <p>Hubungkan TV secara manual</p>
         <p>Gunakan kode enam digit di layar utama. Bila penemuan otomatis gagal, detail berikut dapat membantu diagnostik.</p>
         <code id="pairing-text">Menyiapkan…</code>
         <button class="secondary-button" value="close">Selesai</button>
@@ -154,8 +150,7 @@
 
     <dialog id="help-dialog">
       <form method="dialog" class="dialog-card">
-        <button class="dialog-close" aria-label="Tutup">×</button>
-        <p class="eyebrow">Bantuan</p>
+        <button class="dialog-close">Tutup</button>
         <h2>TV belum muncul?</h2>
         <ol class="help-list"><li>Pastikan WDT Receiver terbuka di TV.</li><li>Sambungkan laptop dan TV ke jaringan yang sama.</li><li>Izinkan koneksi lokal bila sistem memintanya.</li></ol>
         <p id="firewall-text" class="technical-note">Memuat petunjuk jaringan…</p>
@@ -165,9 +160,8 @@
 
     <dialog id="diagnostics-dialog">
       <form method="dialog" class="dialog-card wide">
-        <button class="dialog-close" aria-label="Tutup">×</button>
-        <p class="eyebrow">Diagnostik lokal</p>
-        <h2>Status teknis</h2>
+        <button class="dialog-close">Tutup</button>
+        <h2>Diagnostik lokal</h2>
         <dl class="diagnostic-list">
           <div><dt>Server</dt><dd id="diagnostic-server">—</dd></div>
           <div><dt>Alamat</dt><dd id="diagnostic-address">—</dd></div>
