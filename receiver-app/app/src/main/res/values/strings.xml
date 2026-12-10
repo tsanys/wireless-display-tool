@@ -78,4 +78,6 @@
     <string name="selected_sender_lost_fmt">%1$s tidak lagi tersedia. Pilih laptop lain.</string>
     <string name="panel_hint">Tekan OK untuk menampilkan panel ini lagi.</string>
     <string name="btn_disconnect_label">Putuskan koneksi</string>
+    <string name="btn_hide_session_label">Tutup</string>
+    <string name="btn_hide_session_description">Tutup panel sesi</string>
 </resources>

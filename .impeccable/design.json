@@ -1,0 +1,432 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-10T16:46:47.669Z",
+  "title": "Design System: WDT",
+  "extensions": {
+    "colorMeta": {
+      "graphite-base": {
+        "role": "neutral",
+        "displayName": "Graphite Base",
+        "canonical": "#1F2123",
+        "tonalRamp": [
+          "#0A0B0D",
+          "#202224",
+          "#393B3D",
+          "#535558",
+          "#6F7274",
+          "#8D8F92",
+          "#ACAEB1",
+          "#ECEFF2"
+        ]
+      },
+      "graphite-panel": {
+        "role": "neutral",
+        "displayName": "Graphite Panel",
+        "canonical": "#2B2E31",
+        "tonalRamp": [
+          "#090B0E",
+          "#1F2225",
+          "#383B3E",
+          "#525659",
+          "#6E7275",
+          "#8C9093",
+          "#ABAEB2",
+          "#EBEFF3"
+        ]
+      },
+      "graphite-raised": {
+        "role": "neutral",
+        "displayName": "Raised Graphite",
+        "canonical": "#363A3E",
+        "tonalRamp": [
+          "#080C0F",
+          "#1E2226",
+          "#373B3F",
+          "#52565A",
+          "#6E7277",
+          "#8B9094",
+          "#AAAEB3",
+          "#EAEFF4"
+        ]
+      },
+      "graphite-border": {
+        "role": "neutral",
+        "displayName": "Graphite Divider",
+        "canonical": "#44484D",
+        "tonalRamp": [
+          "#080B0F",
+          "#1E2226",
+          "#373B40",
+          "#52565B",
+          "#6E7277",
+          "#8B9095",
+          "#AAAEB4",
+          "#EAEFF5"
+        ]
+      },
+      "warm-primary-text": {
+        "role": "neutral",
+        "displayName": "Warm Chalk",
+        "canonical": "#E7E4DE",
+        "tonalRamp": [
+          "#0D0B07",
+          "#24211D",
+          "#3D3A35",
+          "#575550",
+          "#74716C",
+          "#928F89",
+          "#B0AEA8",
+          "#F1EEE8"
+        ]
+      },
+      "warm-secondary-text": {
+        "role": "neutral",
+        "displayName": "Ash Text",
+        "canonical": "#A9A7A2",
+        "tonalRamp": [
+          "#0C0B08",
+          "#23211E",
+          "#3C3A36",
+          "#575551",
+          "#73716D",
+          "#918F8A",
+          "#B0AEA9",
+          "#F0EEE9"
+        ]
+      },
+      "metadata-muted": {
+        "role": "neutral",
+        "displayName": "Stone Metadata",
+        "canonical": "#8A8C8F",
+        "tonalRamp": [
+          "#0A0B0D",
+          "#202224",
+          "#393B3D",
+          "#535558",
+          "#707274",
+          "#8D8F92",
+          "#ACAEB1",
+          "#ECEFF2"
+        ]
+      },
+      "copper-action": {
+        "role": "primary",
+        "displayName": "Worn Copper",
+        "canonical": "#C27A45",
+        "tonalRamp": [
+          "#290000",
+          "#460500",
+          "#642400",
+          "#834100",
+          "#A35E27",
+          "#C47B46",
+          "#E59A65",
+          "#FFDBA4"
+        ]
+      },
+      "copper-hover": {
+        "role": "primary",
+        "displayName": "Copper Hover",
+        "canonical": "#D18B55",
+        "tonalRamp": [
+          "#280000",
+          "#450700",
+          "#632600",
+          "#814200",
+          "#A15F27",
+          "#C27D47",
+          "#E39C65",
+          "#FFDCA4"
+        ]
+      },
+      "copper-pressed": {
+        "role": "primary",
+        "displayName": "Copper Pressed",
+        "canonical": "#A8653A",
+        "tonalRamp": [
+          "#270000",
+          "#450800",
+          "#622600",
+          "#814213",
+          "#A15E33",
+          "#C17C51",
+          "#E39B6F",
+          "#FFDBAE"
+        ]
+      },
+      "on-copper": {
+        "role": "neutral",
+        "displayName": "Graphite on Copper",
+        "canonical": "#1F2123",
+        "tonalRamp": [
+          "#0A0B0D",
+          "#202224",
+          "#393B3D",
+          "#535558",
+          "#6F7274",
+          "#8D8F92",
+          "#ACAEB1",
+          "#ECEFF2"
+        ]
+      },
+      "patina-connected": {
+        "role": "secondary",
+        "displayName": "Soft Patina",
+        "canonical": "#6F9C8A",
+        "tonalRamp": [
+          "#001207",
+          "#002A1C",
+          "#174435",
+          "#345F4F",
+          "#507C6B",
+          "#6E9B89",
+          "#8CBAA7",
+          "#CBFBE7"
+        ]
+      },
+      "patina-surface": {
+        "role": "neutral",
+        "displayName": "Patina Surface",
+        "canonical": "#2A3A34",
+        "tonalRamp": [
+          "#020E0A",
+          "#162520",
+          "#2E3F39",
+          "#495A53",
+          "#65766F",
+          "#82948D",
+          "#A0B3AC",
+          "#E0F4EC"
+        ]
+      },
+      "on-patina": {
+        "role": "neutral",
+        "displayName": "Graphite on Patina",
+        "canonical": "#1F2123",
+        "tonalRamp": [
+          "#0A0B0D",
+          "#202224",
+          "#393B3D",
+          "#535558",
+          "#6F7274",
+          "#8D8F92",
+          "#ACAEB1",
+          "#ECEFF2"
+        ]
+      },
+      "warning": {
+        "role": "tertiary",
+        "displayName": "Muted Amber",
+        "canonical": "#D9A441",
+        "tonalRamp": [
+          "#240000",
+          "#401100",
+          "#5C2D00",
+          "#7A4A00",
+          "#996700",
+          "#B88515",
+          "#D9A441",
+          "#FFE585"
+        ]
+      },
+      "danger": {
+        "role": "tertiary",
+        "displayName": "Oxide Red",
+        "canonical": "#D8645A",
+        "tonalRamp": [
+          "#340000",
+          "#540000",
+          "#750004",
+          "#962723",
+          "#B8473F",
+          "#DB665C",
+          "#FE867A",
+          "#FFC6B8"
+        ]
+      },
+      "danger-surface": {
+        "role": "neutral",
+        "displayName": "Danger Surface",
+        "canonical": "#3A2523",
+        "tonalRamp": [
+          "#170605",
+          "#301B1A",
+          "#4A3432",
+          "#664F4C",
+          "#846B68",
+          "#A28885",
+          "#C2A7A4",
+          "#FFE7E3"
+        ]
+      },
+      "qr-paper": {
+        "role": "neutral",
+        "displayName": "QR Paper",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "#0B0B0B",
+          "#222222",
+          "#3A3A3A",
+          "#555555",
+          "#717171",
+          "#8F8F8F",
+          "#AEAEAE",
+          "#EEEEEE"
+        ]
+      },
+      "focus-ring": {
+        "role": "primary",
+        "displayName": "Copper Focus Ring",
+        "canonical": "#C27A45",
+        "tonalRamp": [
+          "#290000",
+          "#460500",
+          "#642400",
+          "#834100",
+          "#A35E27",
+          "#C47B46",
+          "#E59A65",
+          "#FFDBA4"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Sender task heading."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Main section and settings headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Desktop instructions; Android TV uses the larger platform scale."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Compact control labels and metadata."
+      },
+      "pairing-code": {
+        "displayName": "Pairing Code",
+        "purpose": "Six-digit pairing number with tabular figures."
+      }
+    },
+    "motion": [
+      {
+        "name": "control-state",
+        "value": "140ms ease",
+        "purpose": "Button background and border feedback."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0.01ms transition duration",
+        "purpose": "Honor reduced-motion preferences."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "stack-settings",
+        "value": "960px"
+      },
+      {
+        "name": "compact-layout",
+        "value": "620px"
+      },
+      {
+        "name": "narrow-header",
+        "value": "380px"
+      }
+    ],
+    "narrative": {
+      "northStar": "The AV Patch Panel",
+      "overview": [
+        "WDT presents a practical connection task as a clear signal path: laptop, receiver, display, and audio route. The interface feels like a well-made piece of AV equipment in a dim living room: quiet graphite controls, direct labels, and color reserved for the action, connection, or attention state it identifies.",
+        "The sender keeps the pairing code and TV discovery together, with display and audio choices close by. Android TV uses the same material and color roles with larger type and remote-friendly targets. The interface favors real device state and recovery guidance over decorative diagrams."
+      ],
+      "keyCharacteristics": [
+        "Dark graphite surfaces with warm, legible text.",
+        "Copper identifies the primary action and keyboard or D-pad focus.",
+        "Patina identifies an active connection.",
+        "Flat regions are separated with borders and small surface shifts."
+      ],
+      "rules": [
+        {
+          "name": "Single-Job Color",
+          "section": "Colors",
+          "body": "Copper marks action and focus; patina marks a connected state. Warning and danger colors identify their respective states. Keep those jobs separate."
+        },
+        {
+          "name": "Contrast",
+          "section": "Colors",
+          "body": "Keep ordinary text at a 4.5:1 contrast ratio or better against its surface. Use the muted metadata color only for captions where its contrast is sufficient."
+        },
+        {
+          "name": "Distance-First TV",
+          "section": "Typography",
+          "body": "Keep Android TV body instructions at 24sp or larger and headings at 32sp or larger. Desktop sizing follows the denser laptop workspace."
+        },
+        {
+          "name": "Flat Surface",
+          "section": "Elevation & Depth",
+          "body": "Separate regions with surface tone and border; do not add decorative depth effects."
+        }
+      ],
+      "dos": [
+        "Do use the supplied graphite, copper, patina, warning, and danger tokens for their established roles.",
+        "Do keep one copper primary action per view and label the action in plain language.",
+        "Do make D-pad focus visible from a sofa with a 3px copper ring, 2px offset, and 1.03 scale.",
+        "Do preserve the QR code's white scanning field and graphite pattern.",
+        "Do provide status text alongside color indicators."
+      ],
+      "donts": [
+        "Don't use copper to indicate a connection state or patina as a focus ring.",
+        "Don't introduce additional decorative accent colors, gradients, glow, or colored shadows.",
+        "Don't use pure black as a surface or pure white as ordinary text.",
+        "Don't use the muted metadata token for ordinary text where it misses the required contrast.",
+        "Don't reduce TV body instructions below 24sp or TV headings below 32sp."
+      ]
+    }
+  },
+  "components": [
+    {
+      "name": "Primary Action",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The persistent start or stop action for the sender session.",
+      "html": "<button class=\"ds-primary\">Start sharing</button>",
+      "css": ".ds-primary { display: inline-flex; min-height: 48px; align-items: center; justify-content: center; padding: 0 17px; border: 1px solid var(--copper); border-radius: 6px; background: var(--copper); color: var(--on-copper); font: 700 14px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; } .ds-primary:hover { border-color: var(--copper-hover); background: var(--copper-hover); } .ds-primary:active { border-color: var(--copper-pressed); background: var(--copper); transform: translateY(1px); } .ds-primary:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; transform: scale(1.03); } @media (prefers-reduced-motion: reduce) { .ds-primary { transition-duration: .01ms; } }"
+    },
+    {
+      "name": "Secondary Action",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "A settings or recovery action with neutral visual weight.",
+      "html": "<button class=\"ds-secondary\">Pairing details</button>",
+      "css": ".ds-secondary { min-height: 48px; padding: 0 17px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-primary); font: 700 14px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; cursor: pointer; } .ds-secondary:hover { border-color: var(--text-secondary); background: var(--surface-2); } .ds-secondary:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; transform: scale(1.03); }"
+    },
+    {
+      "name": "Settings Field",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "A display or receiver setting with a clear label and visible keyboard focus.",
+      "html": "<label class=\"ds-field\">Shared screen<input type=\"text\" value=\"Laptop display\" /></label>",
+      "css": ".ds-field { display: grid; gap: 7px; color: var(--text-primary); font: 650 13px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; } .ds-field input { width: 100%; min-height: 44px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text-primary); font: 400 15px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; } .ds-field input:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; transform: scale(1.03); }"
+    },
+    {
+      "name": "Pairing Code",
+      "kind": "card",
+      "refersTo": "pairing-card",
+      "description": "The sender's six-digit code, sized for quick reading and entry on the TV.",
+      "html": "<section class=\"ds-pairing\"><span>Pairing code · this laptop</span><strong>482731</strong><p>Enter this code on the TV</p></section>",
+      "css": ".ds-pairing { display: grid; gap: 8px; max-width: 520px; padding: clamp(19px, 3vw, 34px); border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); color: var(--text-primary); } .ds-pairing span, .ds-pairing p { margin: 0; color: var(--text-secondary); font: 400 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; } .ds-pairing strong { font: 650 clamp(42px, 6vw, 68px)/1.04 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; font-variant-numeric: tabular-nums lining-nums; letter-spacing: .075em; }"
+    },
+    {
+      "name": "Connection Status",
+      "kind": "chip",
+      "description": "A concise state label paired with a status-colored dot.",
+      "html": "<span class=\"ds-status\"><i aria-hidden=\"true\"></i>Connected</span>",
+      "css": ".ds-status { display: inline-flex; min-height: 32px; align-items: center; gap: 8px; color: var(--text-secondary); font: 600 13px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; } .ds-status i { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: var(--patina); }"
+    }
+  ]
+}

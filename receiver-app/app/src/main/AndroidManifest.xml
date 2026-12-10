@@ -32,11 +32,13 @@
     <application
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
+        android:icon="@drawable/ic_wdt_mark"
         android:label="WDT Receiver"
+        android:roundIcon="@drawable/ic_wdt_mark"
         android:supportsRtl="false"
         android:usesCleartextTraffic="true"
         tools:targetApi="m"
-        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        android:theme="@style/WdtReceiverTheme">
 
         <activity
             android:name=".MainActivity"

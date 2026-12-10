@@ -78,4 +78,6 @@
     <string name="selected_sender_lost_fmt">%1$s is no longer available. Choose another laptop.</string>
     <string name="panel_hint">Press OK to show this panel again.</string>
     <string name="btn_disconnect_label">Disconnect</string>
+    <string name="btn_hide_session_label">Close</string>
+    <string name="btn_hide_session_description">Close session panel</string>
 </resources>

@@ -1,9 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ink">#0B1320</color>
-    <color name="slate">#132238</color>
-    <color name="mist">#EAF2F8</color>
-    <color name="signal_blue">#46A7FF</color>
-    <color name="link_cyan">#52D3C6</color>
-    <color name="amber">#F2B84B</color>
+    <color name="bg">#1F2123</color>
+    <color name="surface_1">#2B2E31</color>
+    <color name="surface_2">#363A3E</color>
+    <color name="border">#44484D</color>
+    <color name="text_primary">#E7E4DE</color>
+    <color name="text_secondary">#A9A7A2</color>
+    <color name="text_muted">#8A8C8F</color>
+    <color name="copper">#C27A45</color>
+    <color name="copper_hover">#D18B55</color>
+    <color name="copper_pressed">#A8653A</color>
+    <color name="on_copper">#1F2123</color>
+    <color name="patina">#6F9C8A</color>
+    <color name="patina_soft">#2A3A34</color>
+    <color name="on_patina">#1F2123</color>
+    <color name="warning">#D9A441</color>
+    <color name="danger">#D8645A</color>
+    <color name="danger_soft">#3A2523</color>
+    <color name="focus_ring">#C27A45</color>
 </resources>

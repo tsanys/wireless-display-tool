@@ -72,6 +72,7 @@
   "Biarkan WDT Receiver terbuka di TV.": "Keep WDT Receiver open on the TV.",
   "Izin firewall": "Firewall permission",
   "Izinkan koneksi masuk untuk WDT di laptop.": "Allow incoming connections for WDT.",
+  "Jika TV belum ditemukan, izinkan WDT melalui firewall sistem.": "If the TV is still not visible, allow WDT through the system firewall.",
   "Panduan firewall lengkap": "Full firewall guide",
   "Memuat panduan…": "Loading guide…",
   "Diagnostik koneksi": "Connection diagnostics",
@@ -158,5 +159,13 @@
   "Sesi": "Session",
   "Video": "Video",
   "Audio": "Audio",
-  "Ekspor diagnostik": "Export diagnostics"
+  "Ekspor diagnostik": "Export diagnostics",
+  "Kode pairing · laptop ini": "Pairing code · this laptop",
+  "Masukkan kode ini di TV": "Enter this code on the TV",
+  "TV di jaringan ini": "TVs on this network",
+  "Pengaturan sesi": "Session settings",
+  "Hubungkan TV secara manual": "Connect a TV manually",
+  "Tutup": "Close",
+  "Utama": "Primary",
+  "TV dipilih": "TV selected"
 }

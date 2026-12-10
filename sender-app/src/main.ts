@@ -226,7 +226,11 @@ function renderReceivers(): void {
   if (receivers.length === 0) {
     const empty = document.createElement("div");
     empty.className = "receiver-empty";
-    empty.innerHTML = `<span class="receiver-radar" aria-hidden="true"><i></i></span><span><strong>${t("Mencari TV…")}</strong><small>${t("TV akan muncul otomatis")}</small></span>`;
+    const title = document.createElement("strong");
+    title.textContent = t("Mencari TV…");
+    const detail = document.createElement("small");
+    detail.textContent = t("TV akan muncul otomatis");
+    empty.append(title, detail);
     container.appendChild(empty);
     selectedReceiver = "";
     return;
@@ -244,7 +248,7 @@ function renderReceivers(): void {
     button.innerHTML = `
       <span class="receiver-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M9 21h6M12 18v3"/></svg></span>
       <span><strong>${receiver.deviceName?.trim() || humanizeDeviceId(id)}</strong><small>${t("Terhubung dan siap")}</small></span>
-      <span class="selected-check" aria-hidden="true">✓</span>`;
+      <span class="selected-check" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg></span>`;
     button.onclick = () => {
       selectedReceiver = id;
       restoreSettings();
@@ -271,7 +275,7 @@ function renderCapabilities(): void {
   for (const display of capabilities.displays) {
     const option = document.createElement("option");
     option.value = display.id;
-    option.textContent = `${display.name} · ${display.width}×${display.height}${display.isPrimary ? " · Utama" : ""}`;
+    option.textContent = `${display.name} · ${display.width}×${display.height}${display.isPrimary ? ` · ${t("Utama")}` : ""}`;
     option.selected = display.id === selectedDisplayId;
     displaySelect.appendChild(option);
   }
@@ -284,7 +288,7 @@ function renderCapabilities(): void {
   const displayNote = $("display-source-note");
   displayNote.classList.toggle("notice", Boolean(displayNotice));
   displayNote.textContent = displayNotice || (capabilities.displays.length > 1
-    ? `${capabilities.displays.length} layar terdeteksi. Pilih layar yang ingin ditampilkan di TV.`
+    ? tf("{n} layar terdeteksi. Pilih layar yang ingin ditampilkan.", { n: capabilities.displays.length })
     : t("Layar ini akan dicerminkan ke TV."));
 
   const tvAudioAvailable = capabilities.systemAudioCapture.available && capabilities.receiverAudio;
@@ -330,7 +334,11 @@ function renderSession(): void {
   $("tv-device-label").textContent = selectedReceiver ? tvName : "TV tujuan";
   $("tv-screen-label").textContent = mirrorStatus.state === "connected"
     ? t("Terhubung")
-    : selectedReceiver ? tvName : t("Menunggu TV");
+    : busyStates.has(mirrorStatus.state)
+      ? t("Menghubungkan…")
+      : mirrorStatus.state === "error"
+        ? t("Koneksi membutuhkan perhatian")
+        : selectedReceiver ? t("TV dipilih") : t("Menunggu TV");
   $("summary-tv").textContent = tvName;
   $("summary-display").textContent = displayMode === "mirror"
     ? (selectedDisplay()?.name ?? "Cerminkan layar")
@@ -490,7 +498,7 @@ async function renderPairing(): Promise<void> {
     await QRCode.toCanvas($("qr-canvas") as HTMLCanvasElement, pairingInfo.pairingString, {
       width: 216,
       margin: 2,
-      color: { dark: "#0B1320", light: "#FFFFFF" },
+      color: { dark: "#1F2123", light: "#FFFFFF" },
     });
   } catch (error) {
     console.error("QR gagal:", error);
@@ -575,10 +583,14 @@ async function refreshAll(): Promise<void> {
 
 async function openHelp(): Promise<void> {
   ($("help-dialog") as HTMLDialogElement).showModal();
+  const firewallText = $("firewall-text");
+  firewallText.textContent = t("Jika TV belum ditemukan, izinkan WDT melalui firewall sistem.");
+  if (!isTauri) return;
+
   try {
-    $("firewall-text").textContent = await invoke<string>("get_firewall_help");
-  } catch (error) {
-    $("firewall-text").textContent = String(error);
+    firewallText.textContent = await invoke<string>("get_firewall_help");
+  } catch {
+    firewallText.textContent = t("Jika TV belum ditemukan, izinkan WDT melalui firewall sistem.");
   }
 }
 
