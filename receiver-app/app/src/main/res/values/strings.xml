@@ -80,4 +80,5 @@
     <string name="btn_disconnect_label">Putuskan koneksi</string>
     <string name="btn_hide_session_label">Tutup</string>
     <string name="btn_hide_session_description">Tutup panel sesi</string>
+    <string name="remote_input_enabled">Remote TV mengontrol Mac saat streaming</string>
 </resources>

@@ -1,9 +1,10 @@
 //! Embedded signaling server (axum WebSocket).
 //!
 //! Menangani pairing token + relay SDP/ICE antara sender (WAJIB loopback)
-//! dan satu receiver aktif (LAN, token wajib). Lihat
+//! dan beberapa receiver LAN ber-token. Lihat
 //! `docs/SIGNALING_PROTOCOL.md` untuk kontrak pesan.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,16 +31,19 @@ enum OutBox {
     Close,
 }
 
+#[derive(Clone)]
+struct ReceiverSlot {
+    id: String,
+    device_name: Option<String>,
+    caps: Option<ReceiverCaps>,
+    tx: PeerTx,
+}
+
 #[derive(Default)]
 struct Slots {
     sender: Option<PeerTx>,
-    receiver: Option<PeerTx>,
-    /// deviceId receiver aktif (untuk notifikasi saat sender connect belakangan).
-    receiver_device_id: Option<String>,
-    /// Nama ramah receiver aktif.
-    receiver_device_name: Option<String>,
-    /// Kemampuan receiver aktif (diteruskan dari hello; None = receiver lama).
-    receiver_caps: Option<ReceiverCaps>,
+    receivers: HashMap<String, ReceiverSlot>,
+    remote_input_enabled: bool,
 }
 
 struct SharedState {
@@ -130,6 +134,18 @@ async fn ws_upgrade(
     ws.on_upgrade(move |socket| handle_socket(state, peer_addr, socket))
 }
 
+fn resolve_receiver_id(
+    receivers: &HashMap<String, ReceiverSlot>,
+    requested: Option<&str>,
+) -> Option<String> {
+    match requested {
+        Some(id) if receivers.contains_key(id) => Some(id.to_string()),
+        Some(_) => None,
+        None if receivers.len() == 1 => receivers.keys().next().cloned(),
+        None => None,
+    }
+}
+
 /// Kirim error lalu tutup slot — helper sinkron.
 fn send_error(tx: &PeerTx, code: ErrorCode, message: &str) {
     let _ = tx.send(OutBox::Msg(ServerMsg::Error {
@@ -149,7 +165,7 @@ fn send_close(tx: &PeerTx) {
 }
 
 async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: WebSocket) {
-    let _conn_id = CONN_ID.fetch_add(1, Ordering::Relaxed);
+    let conn_id = CONN_ID.fetch_add(1, Ordering::Relaxed);
     let (mut ws_sink, mut ws_stream) = socket.split();
 
     // Kanal penulis: task ini satu-satunya pemilik sink WS.
@@ -157,8 +173,11 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
 
     // Role dikunci saat hello; sebelum itu pesan ditolak.
     let mut role: Option<Role> = None;
-    // Perlu kirim receiverJoined setelah helloOk (sender connect belakangan).
-    let mut notify_joined = false;
+    let mut receiver_id: Option<String> = None;
+    let mut notify_remote_input: Option<bool> = None;
+    let mut reset_remote_input: Vec<PeerTx> = Vec::new();
+    // Receiver yang sudah ada dikirim setelah helloOk bila sender datang belakangan.
+    let mut notify_joined: Vec<ReceiverSlot> = Vec::new();
 
     // Task penulis: ServerMsg -> WS text frame; Close -> close handshake.
     let writer = tokio::spawn(async move {
@@ -234,47 +253,64 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
                                     break;
                                 }
                                 slots.sender = Some(out_tx.clone());
-                                // Bila receiver sudah menunggu lebih dulu, sender
-                                // harus diberi tahu — TAPI setelah helloOk (lihat
-                                // `notify_joined` di bawah), karena sender session
-                                // mengabaikan pesan selain helloOk selama handshake.
-                                notify_joined = slots.receiver.is_some();
+                                slots.remote_input_enabled = false;
+                                reset_remote_input =
+                                    slots.receivers.values().map(|rx| rx.tx.clone()).collect();
+                                // Kirim semua receiver setelah helloOk: sender
+                                // memakai daftar ini untuk memilih tujuan streaming.
+                                notify_joined = slots.receivers.values().cloned().collect();
                                 role = Some(Role::Sender);
                             }
                             Role::Receiver => {
                                 let token = token.unwrap_or_default();
-                                let mut slots = state.slots.lock().await;
                                 if token != state.token {
-                                    drop(slots);
                                     send_error(&out_tx, ErrorCode::BadToken, "token pairing salah");
                                     send_close(&out_tx);
                                     break;
                                 }
-                                // Receiver terakhir menang: koneksi baru dengan token
-                                // valid MENGGANTIKAN receiver lama (yang lama diberi
-                                // bye "replaced"). Tanpa ini, slot basi membuat TV
-                                // tidak bisa reconnect (dead-end senderBusy).
-                                if let Some(old_tx) = slots.receiver.take() {
+                                let id = device_id
+                                    .filter(|value| !value.trim().is_empty())
+                                    .unwrap_or_else(|| format!("receiver-{conn_id}"));
+                                let slot = ReceiverSlot {
+                                    id: id.clone(),
+                                    device_name,
+                                    caps,
+                                    tx: out_tx.clone(),
+                                };
+                                let mut slots = state.slots.lock().await;
+                                // Reconnect from the same installation replaces
+                                // only its own stale socket; other TVs stay active.
+                                if let Some(old) = slots.receivers.insert(id.clone(), slot.clone())
+                                {
                                     send_msg(
-                                        &old_tx,
+                                        &old.tx,
                                         ServerMsg::Bye {
+                                            receiver_id: Some(id.clone()),
                                             reason: "replaced".to_string(),
                                         },
                                     );
+                                    if let Some(tx) = &slots.sender {
+                                        send_msg(
+                                            tx,
+                                            ServerMsg::ReceiverLeft {
+                                                device_id: id.clone(),
+                                                reason: "replaced".to_string(),
+                                            },
+                                        );
+                                    }
                                 }
-                                slots.receiver = Some(out_tx.clone());
-                                slots.receiver_device_id = device_id.clone();
-                                slots.receiver_device_name = device_name.clone();
-                                slots.receiver_caps = caps;
-                                // Kabari sender bahwa receiver masuk.
-                                let notice = ServerMsg::ReceiverJoined {
-                                    device_id: device_id.clone(),
-                                    device_name: device_name.clone(),
-                                    caps,
-                                };
                                 if let Some(tx) = &slots.sender {
-                                    send_msg(tx, notice);
+                                    send_msg(
+                                        tx,
+                                        ServerMsg::ReceiverJoined {
+                                            device_id: Some(id.clone()),
+                                            device_name: slot.device_name.clone(),
+                                            caps: slot.caps,
+                                        },
+                                    );
                                 }
+                                notify_remote_input = Some(slots.remote_input_enabled);
+                                receiver_id = Some(id);
                                 role = Some(Role::Receiver);
                             }
                         }
@@ -285,40 +321,48 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
                                 server: server_ident(),
                             },
                         );
+                        if let Some(enabled) = notify_remote_input.take() {
+                            // The receiver requires helloOk first during its
+                            // handshake; feature state follows on the same WS.
+                            send_msg(&out_tx, ServerMsg::RemoteInputState { enabled });
+                        }
+                        for receiver in reset_remote_input.drain(..) {
+                            send_msg(&receiver, ServerMsg::RemoteInputState { enabled: false });
+                        }
                         // Kirim receiverJoined SETELAH helloOk (urutan penting).
-                        if notify_joined {
-                            let (device_id, device_name, caps) = {
-                                let slots = state.slots.lock().await;
-                                (
-                                    slots.receiver_device_id.clone(),
-                                    slots.receiver_device_name.clone(),
-                                    slots.receiver_caps,
-                                )
-                            };
+                        for receiver in notify_joined.drain(..) {
                             send_msg(
                                 &out_tx,
                                 ServerMsg::ReceiverJoined {
-                                    device_id,
-                                    device_name,
-                                    caps,
+                                    device_id: Some(receiver.id),
+                                    device_name: receiver.device_name,
+                                    caps: receiver.caps,
                                 },
                             );
                         }
                     }
-                    ClientMsg::Offer { sdp } => {
+                    ClientMsg::Offer {
+                        receiver_id: requested_id,
+                        sdp,
+                    } => {
                         if role != Some(Role::Sender) {
                             send_error(&out_tx, ErrorCode::Unexpected, "offer hanya dari sender");
                             continue;
                         }
                         let slots = state.slots.lock().await;
-                        match &slots.receiver {
-                            Some(rx_tx) => {
-                                send_msg(rx_tx, ServerMsg::Offer { sdp });
-                            }
+                        let id = resolve_receiver_id(&slots.receivers, requested_id.as_deref());
+                        match id.and_then(|id| slots.receivers.get(&id)) {
+                            Some(receiver) => send_msg(
+                                &receiver.tx,
+                                ServerMsg::Offer {
+                                    receiver_id: Some(receiver.id.clone()),
+                                    sdp,
+                                },
+                            ),
                             None => send_error(
                                 &out_tx,
                                 ErrorCode::Unexpected,
-                                "receiver belum terhubung",
+                                "receiver tujuan tidak terhubung",
                             ),
                         }
                     }
@@ -334,14 +378,25 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
                         let slots = state.slots.lock().await;
                         match &slots.sender {
                             Some(tx) => {
-                                send_msg(tx, ServerMsg::Answer { sdp });
+                                if let Some(id) = receiver_id.clone() {
+                                    send_msg(
+                                        tx,
+                                        ServerMsg::Answer {
+                                            receiver_id: Some(id),
+                                            sdp,
+                                        },
+                                    );
+                                }
                             }
                             None => {
                                 send_error(&out_tx, ErrorCode::Unexpected, "sender belum terhubung")
                             }
                         }
                     }
-                    ClientMsg::Ice { candidate } => {
+                    ClientMsg::Ice {
+                        receiver_id: requested_id,
+                        candidate,
+                    } => {
                         let my_role = match role {
                             Some(r) => r,
                             None => {
@@ -350,15 +405,37 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
                             }
                         };
                         let slots = state.slots.lock().await;
-                        let peer = match my_role {
-                            Role::Sender => slots.receiver.as_ref(),
-                            Role::Receiver => slots.sender.as_ref(),
-                        };
-                        if let Some(peer_tx) = peer {
-                            send_msg(peer_tx, ServerMsg::Ice { candidate });
+                        match my_role {
+                            Role::Sender => {
+                                let id =
+                                    resolve_receiver_id(&slots.receivers, requested_id.as_deref());
+                                if let Some(receiver) = id.and_then(|id| slots.receivers.get(&id)) {
+                                    send_msg(
+                                        &receiver.tx,
+                                        ServerMsg::Ice {
+                                            receiver_id: Some(receiver.id.clone()),
+                                            candidate,
+                                        },
+                                    );
+                                }
+                            }
+                            Role::Receiver => {
+                                if let (Some(tx), Some(id)) = (&slots.sender, receiver_id.clone()) {
+                                    send_msg(
+                                        tx,
+                                        ServerMsg::Ice {
+                                            receiver_id: Some(id),
+                                            candidate,
+                                        },
+                                    );
+                                }
+                            }
                         }
                     }
-                    ClientMsg::SessionConfig { audio } => {
+                    ClientMsg::SessionConfig {
+                        receiver_id: requested_id,
+                        audio,
+                    } => {
                         // Hanya sender yang boleh mengatur sesi; relay ke receiver.
                         if role != Some(Role::Sender) {
                             send_error(
@@ -369,33 +446,97 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
                             continue;
                         }
                         let slots = state.slots.lock().await;
-                        match &slots.receiver {
-                            Some(rx_tx) => send_msg(rx_tx, ServerMsg::SessionConfig { audio }),
+                        let id = resolve_receiver_id(&slots.receivers, requested_id.as_deref());
+                        match id.and_then(|id| slots.receivers.get(&id)) {
+                            Some(receiver) => send_msg(
+                                &receiver.tx,
+                                ServerMsg::SessionConfig {
+                                    receiver_id: Some(receiver.id.clone()),
+                                    audio,
+                                },
+                            ),
                             None => send_error(
                                 &out_tx,
                                 ErrorCode::Unexpected,
-                                "receiver belum terhubung",
+                                "receiver tujuan tidak terhubung",
                             ),
                         }
                     }
-                    ClientMsg::Bye { reason } => {
+                    ClientMsg::SetRemoteInputEnabled { enabled } => {
+                        if role != Some(Role::Sender) {
+                            send_error(
+                                &out_tx,
+                                ErrorCode::Unexpected,
+                                "remote input hanya dapat diatur sender",
+                            );
+                            continue;
+                        }
+                        let mut slots = state.slots.lock().await;
+                        slots.remote_input_enabled = enabled;
+                        for receiver in slots.receivers.values() {
+                            send_msg(&receiver.tx, ServerMsg::RemoteInputState { enabled });
+                        }
+                    }
+                    ClientMsg::RemoteInput { key, pressed } => {
+                        if role != Some(Role::Receiver) {
+                            send_error(
+                                &out_tx,
+                                ErrorCode::Unexpected,
+                                "remote input hanya dari receiver",
+                            );
+                            continue;
+                        }
+                        let slots = state.slots.lock().await;
+                        if slots.remote_input_enabled
+                            && let (Some(tx), Some(id)) = (&slots.sender, receiver_id.clone())
+                        {
+                            send_msg(
+                                tx,
+                                ServerMsg::RemoteInput {
+                                    receiver_id: id,
+                                    key,
+                                    pressed,
+                                },
+                            );
+                        }
+                    }
+                    ClientMsg::Bye {
+                        receiver_id: requested_id,
+                        reason,
+                    } => {
                         // Forward bye ke lawan TANPA menutup koneksi pengirim.
                         // Penutupan sesi tetap lewat WS close (siapa pun yang
                         // putus). Tanpa ini, bye "mirror-stop" dari sender
                         // malah mematikan sesi WS sender sendiri (bug C1:
                         // "sesi sender mati" setelah Stop → Start).
                         let slots = state.slots.lock().await;
-                        let peer = role.and_then(|r| match r {
-                            Role::Sender => slots.receiver.as_ref(),
-                            Role::Receiver => slots.sender.as_ref(),
-                        });
-                        if let Some(peer_tx) = peer {
-                            send_msg(
-                                peer_tx,
-                                ServerMsg::Bye {
-                                    reason: reason.unwrap_or_else(|| "peerBye".to_string()),
-                                },
-                            );
+                        let reason = reason.unwrap_or_else(|| "peerBye".to_string());
+                        match role {
+                            Some(Role::Sender) => {
+                                let id =
+                                    resolve_receiver_id(&slots.receivers, requested_id.as_deref());
+                                if let Some(receiver) = id.and_then(|id| slots.receivers.get(&id)) {
+                                    send_msg(
+                                        &receiver.tx,
+                                        ServerMsg::Bye {
+                                            receiver_id: Some(receiver.id.clone()),
+                                            reason,
+                                        },
+                                    );
+                                }
+                            }
+                            Some(Role::Receiver) => {
+                                if let (Some(tx), Some(id)) = (&slots.sender, receiver_id.clone()) {
+                                    send_msg(
+                                        tx,
+                                        ServerMsg::Bye {
+                                            receiver_id: Some(id),
+                                            reason,
+                                        },
+                                    );
+                                }
+                            }
+                            None => send_error(&out_tx, ErrorCode::Unexpected, "hello dulu"),
                         }
                     }
                 }
@@ -417,36 +558,42 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
     let mut slots = state.slots.lock().await;
     match role {
         Some(Role::Sender) => {
-            slots.sender = None;
-            if let Some(rx) = &slots.receiver {
-                send_msg(
-                    rx,
-                    ServerMsg::Bye {
-                        reason: "peerDisconnected".to_string(),
-                    },
-                );
-            }
-        }
-        Some(Role::Receiver) => {
-            // Hanya bersihkan slot bila masih milik koneksi INI. Bila slot sudah
-            // diambil alih receiver baru (last-receiver-wins), disconnect koneksi
-            // lama tidak boleh menghapus slot baru atau memberi tahu sender.
             let still_mine = slots
-                .receiver
+                .sender
                 .as_ref()
                 .is_some_and(|tx| tx.same_channel(&out_tx));
             if still_mine {
-                slots.receiver = None;
-                slots.receiver_device_id = None;
-                slots.receiver_device_name = None;
-                slots.receiver_caps = None;
-                if let Some(tx) = &slots.sender {
+                slots.sender = None;
+                slots.remote_input_enabled = false;
+                for receiver in slots.receivers.values() {
+                    send_msg(&receiver.tx, ServerMsg::RemoteInputState { enabled: false });
                     send_msg(
-                        tx,
+                        &receiver.tx,
                         ServerMsg::Bye {
+                            receiver_id: Some(receiver.id.clone()),
                             reason: "peerDisconnected".to_string(),
                         },
                     );
+                }
+            }
+        }
+        Some(Role::Receiver) => {
+            if let Some(id) = receiver_id {
+                let still_mine = slots
+                    .receivers
+                    .get(&id)
+                    .is_some_and(|receiver| receiver.tx.same_channel(&out_tx));
+                if still_mine {
+                    slots.receivers.remove(&id);
+                    if let Some(tx) = &slots.sender {
+                        send_msg(
+                            tx,
+                            ServerMsg::ReceiverLeft {
+                                device_id: id,
+                                reason: "peerDisconnected".to_string(),
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -514,6 +661,11 @@ mod tests {
         .await;
         let ok: ServerMsg = next_server_msg(&mut receiver).await;
         assert!(matches!(ok, ServerMsg::HelloOk { .. }));
+        let remote_state: ServerMsg = next_server_msg(&mut receiver).await;
+        assert!(matches!(
+            remote_state,
+            ServerMsg::RemoteInputState { enabled: false }
+        ));
 
         // Sender baru connect setelahnya.
         let mut sender = connect(addr).await;
@@ -604,6 +756,7 @@ mod tests {
         .await;
         let ok: ServerMsg = next_server_msg(&mut receiver).await;
         assert!(matches!(ok, ServerMsg::HelloOk { .. }));
+        let _: ServerMsg = next_server_msg(&mut receiver).await; // remoteInputState
 
         // Sender mendapat notifikasi receiverJoined.
         let joined: ServerMsg = next_server_msg(&mut sender).await;
@@ -613,8 +766,7 @@ mod tests {
             if device_id.as_deref() == Some("test-tv")
         ));
 
-        // --- receiver kedua (token sama) MENGGANTIKAN receiver pertama:
-        // receiver lama dapat bye "replaced", yang baru helloOk.
+        // --- receiver kedua (token sama) bergabung tanpa mengganti receiver pertama.
         let mut second = connect(addr).await;
         send_json(
             &mut second,
@@ -630,10 +782,10 @@ mod tests {
         .await;
         let ok2: ServerMsg = next_server_msg(&mut second).await;
         assert!(matches!(ok2, ServerMsg::HelloOk { .. }));
-        let replaced: ServerMsg = next_server_msg(&mut receiver).await;
+        let remote_state: ServerMsg = next_server_msg(&mut second).await;
         assert!(matches!(
-            replaced,
-            ServerMsg::Bye { ref reason, .. } if reason == "replaced"
+            remote_state,
+            ServerMsg::RemoteInputState { enabled: false }
         ));
         // Sender diberi tahu receiver baru masuk.
         let joined2: ServerMsg = next_server_msg(&mut sender).await;
@@ -642,19 +794,27 @@ mod tests {
             ServerMsg::ReceiverJoined { ref device_id, .. }
             if device_id.as_deref() == Some("test-tv-2")
         ));
-        // Receiver lama sudah diganti: gunakan koneksi `second` selanjutnya.
-        receiver = second;
-
-        // --- offer dari sender sampai ke receiver
+        // --- sender menargetkan offer ke TV pertama dan kedua secara terpisah
         send_json(
             &mut sender,
             &ClientMsg::Offer {
+                receiver_id: Some("test-tv".to_string()),
                 sdp: "v=0 OFFER-TEST".to_string(),
             },
         )
         .await;
         let off: ServerMsg = next_server_msg(&mut receiver).await;
-        assert!(matches!(off, ServerMsg::Offer { ref sdp } if sdp == "v=0 OFFER-TEST"));
+        assert!(matches!(off, ServerMsg::Offer { ref sdp, .. } if sdp == "v=0 OFFER-TEST"));
+        send_json(
+            &mut sender,
+            &ClientMsg::Offer {
+                receiver_id: Some("test-tv-2".to_string()),
+                sdp: "v=0 OFFER-2".to_string(),
+            },
+        )
+        .await;
+        let off2: ServerMsg = next_server_msg(&mut second).await;
+        assert!(matches!(off2, ServerMsg::Offer { ref sdp, .. } if sdp == "v=0 OFFER-2"));
 
         // --- answer dari receiver sampai ke sender
         send_json(
@@ -665,7 +825,9 @@ mod tests {
         )
         .await;
         let ans: ServerMsg = next_server_msg(&mut sender).await;
-        assert!(matches!(ans, ServerMsg::Answer { ref sdp } if sdp == "v=0 ANSWER-TEST"));
+        assert!(
+            matches!(ans, ServerMsg::Answer { ref sdp, receiver_id: Some(ref id) } if sdp == "v=0 ANSWER-TEST" && id == "test-tv")
+        );
 
         // --- ice dua arah
         let cand = super::super::protocol::IceCandidate {
@@ -676,6 +838,7 @@ mod tests {
         send_json(
             &mut sender,
             &ClientMsg::Ice {
+                receiver_id: Some("test-tv".to_string()),
                 candidate: cand.clone(),
             },
         )
@@ -687,6 +850,7 @@ mod tests {
         send_json(
             &mut receiver,
             &ClientMsg::Offer {
+                receiver_id: None,
                 sdp: "v=0 X".to_string(),
             },
         )
@@ -700,15 +864,13 @@ mod tests {
             }
         ));
 
-        // --- receiver disconnect -> sender dapat bye peerDisconnected
+        // --- receiver disconnect hanya menghapus receiver itu
         drop(receiver);
-        let bye: ServerMsg = next_server_msg(&mut sender).await;
+        let left: ServerMsg = next_server_msg(&mut sender).await;
         assert!(matches!(
-            bye,
-            ServerMsg::Bye {
-                ref reason,
-                ..
-            } if reason == "peerDisconnected"
+            left,
+            ServerMsg::ReceiverLeft { ref device_id, ref reason }
+                if device_id == "test-tv" && reason == "peerDisconnected"
         ));
 
         server.stop().await;
@@ -751,6 +913,7 @@ mod tests {
         .await;
         let ok: ServerMsg = next_server_msg(&mut receiver).await;
         assert!(matches!(ok, ServerMsg::HelloOk { .. }));
+        let _: ServerMsg = next_server_msg(&mut receiver).await; // remoteInputState
 
         let joined: ServerMsg = next_server_msg(&mut sender).await;
         match joined {
@@ -770,12 +933,15 @@ mod tests {
         let cfg = super::super::protocol::AudioSessionConfig::for_route(AudioRoute::Both);
         send_json(
             &mut sender,
-            &ClientMsg::SessionConfig { audio: cfg.clone() },
+            &ClientMsg::SessionConfig {
+                receiver_id: None,
+                audio: cfg.clone(),
+            },
         )
         .await;
         let relayed: ServerMsg = next_server_msg(&mut receiver).await;
         match relayed {
-            ServerMsg::SessionConfig { audio } => assert_eq!(audio, cfg),
+            ServerMsg::SessionConfig { audio, .. } => assert_eq!(audio, cfg),
             other => panic!("harus sessionConfig: {other:?}"),
         }
 
@@ -783,6 +949,7 @@ mod tests {
         send_json(
             &mut receiver,
             &ClientMsg::SessionConfig {
+                receiver_id: None,
                 audio: super::super::protocol::AudioSessionConfig::for_route(AudioRoute::Muted),
             },
         )
@@ -829,6 +996,7 @@ mod tests {
         receiver.send(WsMessage::Text(hello.into())).await.unwrap();
         let ok: ServerMsg = next_server_msg(&mut receiver).await;
         assert!(matches!(ok, ServerMsg::HelloOk { .. }));
+        let _: ServerMsg = next_server_msg(&mut receiver).await; // remoteInputState
 
         let joined: ServerMsg = next_server_msg(&mut sender).await;
         match joined {
@@ -840,6 +1008,123 @@ mod tests {
             }
             other => panic!("harus receiverJoined: {other:?}"),
         }
+
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn remote_input_is_relayed_only_after_sender_opt_in() {
+        let server = spawn(SocketAddr::from(([127, 0, 0, 1], 0))).await.unwrap();
+        let addr = server.local_addr;
+
+        let mut sender = connect(addr).await;
+        send_json(
+            &mut sender,
+            &ClientMsg::Hello {
+                role: Role::Sender,
+                proto: PROTO_VERSION,
+                token: None,
+                device_id: None,
+                device_name: None,
+                caps: None,
+            },
+        )
+        .await;
+        let _: ServerMsg = next_server_msg(&mut sender).await;
+
+        let mut receiver = connect(addr).await;
+        send_json(
+            &mut receiver,
+            &ClientMsg::Hello {
+                role: Role::Receiver,
+                proto: PROTO_VERSION,
+                token: Some(server.token.clone()),
+                device_id: Some("remote-tv".into()),
+                device_name: Some("Remote TV".into()),
+                caps: None,
+            },
+        )
+        .await;
+        let _: ServerMsg = next_server_msg(&mut receiver).await;
+        assert!(matches!(
+            next_server_msg::<ServerMsg>(&mut receiver).await,
+            ServerMsg::RemoteInputState { enabled: false }
+        ));
+        let _: ServerMsg = next_server_msg(&mut sender).await; // receiverJoined
+
+        send_json(
+            &mut receiver,
+            &ClientMsg::RemoteInput {
+                key: super::super::protocol::RemoteKey::ArrowUp,
+                pressed: true,
+            },
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                next_server_msg::<ServerMsg>(&mut sender),
+            )
+            .await
+            .is_err()
+        );
+
+        send_json(
+            &mut sender,
+            &ClientMsg::SetRemoteInputEnabled { enabled: true },
+        )
+        .await;
+        assert!(matches!(
+            next_server_msg::<ServerMsg>(&mut receiver).await,
+            ServerMsg::RemoteInputState { enabled: true }
+        ));
+        send_json(
+            &mut receiver,
+            &ClientMsg::RemoteInput {
+                key: super::super::protocol::RemoteKey::ArrowUp,
+                pressed: true,
+            },
+        )
+        .await;
+        assert!(matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                next_server_msg::<ServerMsg>(&mut sender),
+            )
+            .await
+            .unwrap(),
+            ServerMsg::RemoteInput {
+                receiver_id,
+                key: super::super::protocol::RemoteKey::ArrowUp,
+                pressed: true,
+            } if receiver_id == "remote-tv"
+        ));
+
+        send_json(
+            &mut sender,
+            &ClientMsg::SetRemoteInputEnabled { enabled: false },
+        )
+        .await;
+        assert!(matches!(
+            next_server_msg::<ServerMsg>(&mut receiver).await,
+            ServerMsg::RemoteInputState { enabled: false }
+        ));
+        send_json(
+            &mut receiver,
+            &ClientMsg::RemoteInput {
+                key: super::super::protocol::RemoteKey::ArrowUp,
+                pressed: false,
+            },
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                next_server_msg::<ServerMsg>(&mut sender),
+            )
+            .await
+            .is_err()
+        );
 
         server.stop().await;
     }

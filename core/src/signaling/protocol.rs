@@ -2,8 +2,9 @@
 //!
 //! Representasi wire: JSON object dengan discriminator `type`
 //! (serde tag internal), field camelCase. Dokumen human-readable:
-//! `docs/SIGNALING_PROTOCOL.md` — keduanya harus dijaga sinkron;
-//! perubahan protokol wajib mengubah keduanya + bump `PROTO_VERSION`.
+//! `docs/SIGNALING_PROTOCOL.md` — keduanya harus dijaga sinkron. Perubahan
+//! wire yang breaking menaikkan `PROTO_VERSION`; field/pesan aditif yang aman
+//! diabaikan client lama tetap pada versi saat ini.
 
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +105,23 @@ impl AudioSessionConfig {
     }
 }
 
+/// Keyboard keys the Android TV remote may forward to the sender after the
+/// user enables remote input there. Mouse movement is intentionally outside
+/// this first macOS-only slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteKey {
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Enter,
+    Escape,
+    Backspace,
+    Tab,
+    Space,
+}
+
 /// Kandidat ICE (trickle) — pasangan field standar WebRTC.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IceCandidate {
@@ -138,17 +156,37 @@ pub enum ClientMsg {
         #[serde(skip_serializing_if = "Option::is_none")]
         caps: Option<ReceiverCaps>,
     },
-    /// SDP offer — hanya dari sender (di-relay ke receiver aktif).
-    Offer { sdp: String },
+    /// SDP offer — hanya dari sender (di-relay ke receiver tujuan).
+    Offer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receiver_id: Option<String>,
+        sdp: String,
+    },
     /// SDP answer — hanya dari receiver (di-relay ke sender).
     Answer { sdp: String },
-    /// ICE candidate trickle — dua arah, di-relay ke lawan.
-    Ice { candidate: IceCandidate },
+    /// ICE candidate trickle. Sender menyebut tujuan; receiver diidentifikasi
+    /// server dari koneksi WebSocket-nya.
+    Ice {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receiver_id: Option<String>,
+        candidate: IceCandidate,
+    },
     /// Konfigurasi sesi (audio aktif/route) — sender → receiver.
     /// Dikirim saat offer dan setiap route berubah.
-    SessionConfig { audio: AudioSessionConfig },
+    SessionConfig {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receiver_id: Option<String>,
+        audio: AudioSessionConfig,
+    },
+    /// Opt-in kontrol keyboard dari receiver. Default selalu mati.
+    SetRemoteInputEnabled { enabled: bool },
+    /// Key-down/key-up dari remote TV. Server hanya meneruskannya saat opt-in
+    /// aktif; sender juga membatasi input ke peer yang sedang streaming.
+    RemoteInput { key: RemoteKey, pressed: bool },
     /// Tutup sesi secara sopan.
     Bye {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receiver_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
@@ -162,7 +200,7 @@ pub enum ErrorCode {
     BadToken,
     /// Slot sender sudah terisi koneksi lain.
     SenderTaken,
-    /// Sudah ada receiver aktif; sender hanya melayani satu receiver.
+    /// Kode legacy; server v1 saat ini tidak menolak receiver kedua.
     SenderBusy,
     /// Versi `proto` tidak cocok.
     ProtoMismatch,
@@ -189,18 +227,48 @@ pub enum ServerMsg {
         #[serde(skip_serializing_if = "Option::is_none")]
         caps: Option<ReceiverCaps>,
     },
-    /// Relay SDP offer (dari sender) ke receiver.
-    Offer { sdp: String },
-    /// Relay SDP answer (dari receiver) ke sender.
-    Answer { sdp: String },
-    /// Relay ICE candidate ke lawan.
-    Ice { candidate: IceCandidate },
-    /// Relay konfigurasi sesi audio (sender → receiver).
-    SessionConfig { audio: AudioSessionConfig },
+    /// Receiver terputus; sender hanya membuang peer dengan ID ini.
+    ReceiverLeft { device_id: String, reason: String },
+    /// Relay SDP offer (dari sender) ke receiver tujuan.
+    Offer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receiver_id: Option<String>,
+        sdp: String,
+    },
+    /// Relay SDP answer (dari receiver) ke sender dengan ID sumbernya.
+    Answer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receiver_id: Option<String>,
+        sdp: String,
+    },
+    /// Relay ICE candidate ke lawan dengan ID receiver untuk multiplexing.
+    Ice {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receiver_id: Option<String>,
+        candidate: IceCandidate,
+    },
+    /// Relay konfigurasi sesi audio (sender → receiver tujuan).
+    SessionConfig {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receiver_id: Option<String>,
+        audio: AudioSessionConfig,
+    },
+    /// Status izin remote input untuk receiver.
+    RemoteInputState { enabled: bool },
+    /// Input keyboard receiver yang sudah terpasangkan.
+    RemoteInput {
+        receiver_id: String,
+        key: RemoteKey,
+        pressed: bool,
+    },
     /// Error; server boleh menutup koneksi setelah ini.
     Error { code: ErrorCode, message: String },
     /// Notifikasi lawan disconnect / sesi berakhir.
-    Bye { reason: String },
+    Bye {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receiver_id: Option<String>,
+        reason: String,
+    },
 }
 
 /// String identitas server untuk field `helloOk.server`.
@@ -230,6 +298,7 @@ mod tests {
         );
 
         let ice = ServerMsg::Ice {
+            receiver_id: None,
             candidate: IceCandidate {
                 candidate: "candidate:1 udp 1 192.168.1.5 50000 typ host".into(),
                 sdp_mid: "0".into(),
@@ -305,7 +374,10 @@ mod tests {
         assert_eq!(cfg.sample_rate, 48_000);
         assert_eq!(cfg.codec, "opus");
 
-        let msg = ClientMsg::SessionConfig { audio: cfg };
+        let msg = ClientMsg::SessionConfig {
+            receiver_id: None,
+            audio: cfg,
+        };
         assert_eq!(
             serde_json::to_string(&msg).unwrap(),
             r#"{"type":"sessionConfig","audio":{"enabled":true,"route":"tv","channels":2,"sampleRate":48000,"codec":"opus"}}"#

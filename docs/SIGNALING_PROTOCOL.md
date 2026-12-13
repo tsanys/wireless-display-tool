@@ -15,11 +15,11 @@ Kontrak signaling antara **sender app** (laptop, embed server) dan
 | Peran | Dari mana | Token | Jumlah |
 |---|---|---|---|
 | `sender` | loopback saja (127.0.0.1/::1) | tanpa token | maks 1 |
-| `receiver` | LAN mana pun | **wajib** token pairing 6-digit | maks 1 aktif (MVP) |
+| `receiver` | LAN mana pun | **wajib** token pairing 6-digit | beberapa aktif |
 
 - Token 6-digit numeric dibuat ulang setiap sender app dibuka. Token tidak
   dipersist, sehingga kode dari launch sebelumnya tidak dapat dipakai lagi.
-- Receiver kedua yang hello valid saat slot terisi → `error senderBusy`.
+- Receiver dengan `deviceId` yang sama menggantikan koneksi lama untuk instalasi itu; receiver lain tetap terhubung bersamaan.
 - Semua pesan selain `hello` sebelum handshake → `error unexpected`.
 
 ## Pesan client → server
@@ -48,8 +48,11 @@ Receiver lama tidak mengirim `caps` → sender memakai offer **video-only**
 
 ### `sessionConfig` — konfigurasi audio sesi (sender → receiver)
 ```json
-{"type":"sessionConfig","audio":{"enabled":true,"route":"tv","channels":2,"sampleRate":48000,"codec":"opus"}}
+{"type":"sessionConfig","receiverId":"tv-living","audio":{"enabled":true,"route":"tv","channels":2,"sampleRate":48000,"codec":"opus"}}
 ```
+Sender menyertakan `receiverId` ketika ada beberapa TV. Field ini opsional
+untuk kompatibilitas protokol lama; bila absen, server hanya merelay jika
+tepat satu receiver aktif.
 | Field | Tipe | Arti |
 |---|---|---|
 | `audio.enabled` | bool | audio media aktif (route TV/Both). **Receiver tidak boleh mengambil audio focus bila false.** |
@@ -66,7 +69,7 @@ tipe tak dikenal dan mengabaikannya.
 
 ### `offer` — SDP offer (hanya sender)
 ```json
-{"type":"offer","sdp":"v=0\r\n..."}
+{"type":"offer","receiverId":"tv-living","sdp":"v=0\r\n..."}
 ```
 
 ### `answer` — SDP answer (hanya receiver)
@@ -76,13 +79,31 @@ tipe tak dikenal dan mengabaikannya.
 
 ### `ice` — trickle ICE (dua arah)
 ```json
-{"type":"ice","candidate":{"candidate":"candidate:1 udp 2130706431 192.168.1.5 50000 typ host","sdpMid":"0","sdpMLineIndex":0}}
+{"type":"ice","receiverId":"tv-living","candidate":{"candidate":"candidate:1 udp 2130706431 192.168.1.5 50000 typ host","sdpMid":"0","sdpMLineIndex":0}}
 ```
+`receiverId` disertakan oleh sender; untuk pesan dari receiver, server
+menambahkan ID receiver berdasarkan koneksi WebSocket.
+
+### `setRemoteInputEnabled` dan `remoteInput` — opt-in keyboard
+Sender mengirim status opt-in, default `false` setiap sesi sender:
+```json
+{"type":"setRemoteInputEnabled","enabled":true}
+```
+Receiver mengirim tombol saat statusnya aktif:
+```json
+{"type":"remoteInput","key":"arrowUp","pressed":true}
+```
+Key yang diizinkan: `arrowUp`, `arrowDown`, `arrowLeft`, `arrowRight`,
+`enter`, `escape`, `backspace`, `tab`, `space`. Sender memprosesnya hanya
+untuk TV yang sedang streaming. Implementasi sekarang hanya mem-post tombol
+keyboard ke macOS setelah izin sistem diberikan; mouse belum termasuk.
+Tombol Android TV Back dan Menu tetap ditangani lokal oleh receiver.
 
 ### `bye` — tutup sesi sopan
 ```json
-{"type":"bye","reason":"user-stop"}
+{"type":"bye","receiverId":"tv-living","reason":"mirror-stop"}
 ```
+Sender mengisi `receiverId` untuk menghentikan atau mengakhiri satu TV.
 
 ## Pesan server → client
 
@@ -101,8 +122,26 @@ sebelum mengirim `offer` (offer tanpa receiver aktif ditolak
 `unexpected`). `deviceName` dan `caps` diteruskan apa adanya dari hello;
 field yang absen menandakan receiver versi lama.
 
-### `offer` / `answer` / `ice` / `sessionConfig` — relay ke lawan
-Format sama dengan versi client.
+### `receiverLeft` — satu receiver terputus
+```json
+{"type":"receiverLeft","deviceId":"tv-living","reason":"peerDisconnected"}
+```
+Sender membuang peer TV tersebut tanpa mengakhiri TV lain.
+
+### `remoteInputState` dan `remoteInput` — status dan tombol remote
+Server meneruskan status opt-in kepada setiap receiver, lalu mengirim key
+receiver ke sender hanya saat status aktif:
+```json
+{"type":"remoteInputState","enabled":true}
+{"type":"remoteInput","receiverId":"tv-living","key":"arrowUp","pressed":true}
+```
+
+### `offer` / `answer` / `ice` / `sessionConfig` — relay per receiver
+Server menyertakan `receiverId` pada pesan jawaban dan relay lain untuk
+memisahkan PeerConnection. Receiver tidak perlu menyertakannya pada `answer`
+atau ICE keluar; koneksi WebSocket menentukan ID sumbernya. Extra fields dan
+pesan fitur yang tidak dikenal aman diabaikan receiver lama. Protokol tetap
+v1 karena perubahan ini aditif.
 
 ### `error`
 ```json
@@ -112,20 +151,20 @@ Format sama dengan versi client.
 |---|---|---|
 | `badToken` | token salah/absen | ya |
 | `senderTaken` | slot sender sudah dipakai | ya |
-| `senderBusy` | (tidak lagi dikirim) receiver baru kini MENGGANTIKAN receiver lama (`bye replaced`); kode dipertahankan untuk kompatibilitas | — |
+| `senderBusy` | error legacy karena receiver lain sudah aktif; server multi-receiver tidak lagi mengirim kode ini | — |
 | `protoMismatch` | `proto` berbeda | ya |
 | `unexpected` | pesan tidak valid untuk state/role | tidak selalu |
 | `internalError` | kesalahan server | ya |
 
 ### `bye` — lawan disconnect / akhir mirror
 ```json
-{"type":"bye","reason":"peerDisconnected"}
+{"type":"bye","receiverId":"tv-living","reason":"peerDisconnected"}
 ```
 `reason` umum:
 | `reason` | Arti | Respons receiver yang diharapkan |
 |---|---|---|
 | `mirror-stop` | sender berhenti mirroring (tombol Stop) — **sesi signaling tetap hidup** | buang peer, re-arm; JANGAN tutup WS (offer berikutnya langsung diproses) |
-| `replaced` | receiver baru menggantikan slot ini (last-receiver-wins) | kembali ke layar scan |
+| `replaced` | koneksi baru dari instalasi receiver yang sama menggantikan socket lama | buang peer lama dan proses koneksi baru |
 | `peerDisconnected` | lawan benar-benar putus | kembali ke layar scan |
 | `user-stop` | shutdown sesi (warisan; kini `mirror-stop` untuk Stop mirroring) | kembali ke layar scan |
 

@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-13
+
+### Added
+
+- Select multiple paired TVs to receive the same physical display.
+- Opt-in forwarding of a limited set of TV remote keys to macOS, gated by the
+  macOS post-event permission and disabled by default.
+- Experimental pure-wireless virtual display mode on macOS.
+
+### Changed
+
+- Keep ScreenCaptureKit frame slots isolated per stream so concurrent mirror
+  receivers do not consume each other's frames.
+- Add online/active/mirror validation and bounded display enumeration retries
+  for the experimental virtual display.
+- Attach a SHA-256 manifest to GitHub Release assets.
+
+### Known limitations
+
+- Extended mode remains experimental and currently supports one TV per session.
+- Multi-TV video and remote keyboard input still need end-to-end validation on
+  physical receiver devices.
+- Release artifacts remain unsigned/adhoc; see `RELEASE.md`.
+
 ## [0.1.2] - 2026-12-11
 
 ### Changed
@@ -103,7 +127,8 @@ Android TV over the LAN via WebRTC.
 - Extended display remains experimental (macOS virtual display).
 - TalkBack and glass-to-glass lip-sync are not yet verified.
 
-[Unreleased]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/tsanys/wireless-display-tool/releases/tag/v0.1.0

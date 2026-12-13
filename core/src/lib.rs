@@ -6,6 +6,7 @@
 pub mod audio;
 pub mod capture;
 pub mod encode;
+pub mod remote_input;
 pub mod signaling;
 pub mod stream;
 pub mod vdisplay;

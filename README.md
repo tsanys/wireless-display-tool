@@ -42,7 +42,7 @@ and nothing leaves your LAN.
 | **Low latency** | Optional receiver toggle (experimental) that trims the WebRTC jitter buffer. |
 | **Device awareness** | The receiver classifies the TV (RAM + hardware H.264 decoder) and reports a capability tier. |
 | **Diagnostics** | One-click export of a local diagnostics bundle (technical state only — **no token, no IP, no credentials**, never uploaded). |
-| **Extended display** | Experimental on macOS (virtual display); capability-gated until the backend is complete. |
+| **Extended display** | macOS creates a temporary software virtual display and streams it over Wi-Fi; no extra hardware is needed. It uses a private macOS API and remains experimental. |
 
 ---
 
@@ -174,7 +174,7 @@ Honest, evidence-based status (details and measurements in
 | Audio routing (4 modes) | ✅ Validated, including live switching without dropping video |
 | English / Indonesian UI | ✅ Implemented, CI-guarded |
 | Release packaging (dmg/exe/apk) | ✅ Automated via GitHub Actions; **unsigned** |
-| Extended display (second monitor) | 🚧 Experimental (macOS virtual display) |
+| Extended display (pure wireless) | macOS creates and streams a temporary virtual display; integrated end-to-end, still experimental because it depends on private APIs and needs cross-version validation. |
 | TalkBack, glass-to-glass lip-sync, Windows runtime | ⏳ Not yet verified (need hardware/camera) |
 
 Roadmap and architecture live in [docs/PLAN.md](docs/PLAN.md); the UX blueprint

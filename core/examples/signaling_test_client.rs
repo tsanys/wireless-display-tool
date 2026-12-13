@@ -130,6 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = send_msg(
         &mut sink,
         &ClientMsg::Bye {
+            receiver_id: None,
             reason: Some("test-done".to_string()),
         },
     )
@@ -215,7 +216,7 @@ async fn run_sender_session(url: &str, mode: SenderMode) -> Result<(), Box<dyn s
             match session.events.recv().await {
                 Some(SessionEvent::ReceiverJoined { device_id, .. }) => {
                     println!("[sender] receiver masuk: {device_id:?}");
-                    break;
+                    break device_id.unwrap_or_default();
                 }
                 Some(SessionEvent::Error(e)) => {
                     eprintln!("[sender] error sesi: {e}");
@@ -230,6 +231,7 @@ async fn run_sender_session(url: &str, mode: SenderMode) -> Result<(), Box<dyn s
         }
     })
     .await;
+    let receiver_id = joined.as_ref().ok().cloned().unwrap_or_default();
     if joined.is_err() {
         println!("[sender] timeout tunggu receiver — kirim offer langsung");
     }
@@ -237,6 +239,7 @@ async fn run_sender_session(url: &str, mode: SenderMode) -> Result<(), Box<dyn s
     session
         .cmds
         .send(SessionCmd::StartOffer {
+            receiver_ids: vec![receiver_id.clone()],
             target: capture_target(),
             audio_route: sender_audio_route(),
             video: sender_video_settings(),
@@ -317,6 +320,7 @@ async fn run_sender_session(url: &str, mode: SenderMode) -> Result<(), Box<dyn s
             session
                 .cmds
                 .send(SessionCmd::StartOffer {
+                    receiver_ids: vec![receiver_id.clone()],
                     target: capture_target(),
                     audio_route: sender_audio_route(),
                     video: sender_video_settings(),
@@ -342,9 +346,10 @@ async fn run_sender_session(url: &str, mode: SenderMode) -> Result<(), Box<dyn s
             return Ok(());
         }
         match tokio::time::timeout(Duration::from_millis(500), session.events.recv()).await {
-            Ok(Some(SessionEvent::OfferSent)) => println!("[sender] offer terkirim"),
-            Ok(Some(SessionEvent::AnswerReceived)) => println!("[sender] answer diterima"),
+            Ok(Some(SessionEvent::OfferSent { .. })) => println!("[sender] offer terkirim"),
+            Ok(Some(SessionEvent::AnswerReceived { .. })) => println!("[sender] answer diterima"),
             Ok(Some(SessionEvent::PipelineStarted {
+                device_id: _,
                 width,
                 height,
                 fps,
@@ -355,7 +360,7 @@ async fn run_sender_session(url: &str, mode: SenderMode) -> Result<(), Box<dyn s
                     "[sender] pipeline mulai: {width}x{height}@{fps} ssrc={ssrc} pt={payload_type}"
                 );
             }
-            Ok(Some(SessionEvent::PipelineStats(st))) => {
+            Ok(Some(SessionEvent::PipelineStats { stats: st, .. })) => {
                 frames_seen = frames_seen.max(st.frames);
                 println!(
                     "[sender] stats: {:.1} fps, {} frame, {} skipped, {} error",
@@ -365,7 +370,7 @@ async fn run_sender_session(url: &str, mode: SenderMode) -> Result<(), Box<dyn s
             Ok(Some(SessionEvent::MirroringStopped)) => {
                 println!("[sender] mirroring berhenti");
             }
-            Ok(Some(SessionEvent::AudioStats(st))) => {
+            Ok(Some(SessionEvent::AudioStats { stats: st, .. })) => {
                 println!(
                     "[sender] audio: {} paket, {} ms, level {:.4}, {} error, {} reconnect",
                     st.packets_sent, st.sent_ms, st.level, st.errors, st.reconnects
@@ -374,13 +379,13 @@ async fn run_sender_session(url: &str, mode: SenderMode) -> Result<(), Box<dyn s
             Ok(Some(SessionEvent::AudioRouteChanged { route })) => {
                 println!("[sender] route audio aktif: {route:?}");
             }
-            Ok(Some(SessionEvent::AudioDegraded { message })) => {
+            Ok(Some(SessionEvent::AudioDegraded { message, .. })) => {
                 println!("[sender] audio degraded: {message}");
             }
-            Ok(Some(SessionEvent::ReceiverLeft { reason })) => {
+            Ok(Some(SessionEvent::ReceiverDisconnected { reason, .. })) => {
                 println!("[sender] receiver pergi: {reason} (sesi tetap hidup)");
             }
-            Ok(Some(SessionEvent::PeerConnected)) => {
+            Ok(Some(SessionEvent::PeerConnected { .. })) => {
                 println!("[sender] peer connected");
                 if mode == SenderMode::VideoOnly {
                     // Observasi stats streaming ~8 dtk (loop tetap mengonsumsi
@@ -454,7 +459,7 @@ async fn run_receiver(sink: &mut WsSink, sig_rx: &mut mpsc::UnboundedReceiver<Se
         tokio::select! {
             msg = sig_rx.recv() => {
                 match msg {
-                    Some(ServerMsg::Offer { sdp }) => {
+                    Some(ServerMsg::Offer { sdp, .. }) => {
                         println!("[receiver] offer diterima");
                         match peer.set_offer(&sdp).await {
                             Ok(answer) => {
@@ -467,10 +472,10 @@ async fn run_receiver(sink: &mut WsSink, sig_rx: &mut mpsc::UnboundedReceiver<Se
                             }
                         }
                     }
-                    Some(ServerMsg::Ice { candidate }) => {
+                    Some(ServerMsg::Ice { candidate, .. }) => {
                         if peer.add_ice(&candidate).await.is_err() { return false; }
                     }
-                    Some(ServerMsg::Bye { reason }) => {
+                    Some(ServerMsg::Bye { reason, .. }) => {
                         // `mirror-stop` = Stop yang diminta sender (T6 re-arm);
                         // receiver memang diharapkan menerima ini, bukan error.
                         if reason == "mirror-stop" {
@@ -491,7 +496,7 @@ async fn run_receiver(sink: &mut WsSink, sig_rx: &mut mpsc::UnboundedReceiver<Se
             ev = peer.next_event(Duration::from_secs(5)) => {
                 match ev {
                     Ok(PeerEvent::Ice(c)) => {
-                        if send_msg(sink, &ClientMsg::Ice { candidate: c }).await.is_err() { return false; }
+                        if send_msg(sink, &ClientMsg::Ice { receiver_id: None, candidate: c }).await.is_err() { return false; }
                     }
                     Ok(PeerEvent::Connected) => println!("[receiver] peer connected"),
                     Ok(PeerEvent::CtrlOpen) => {}

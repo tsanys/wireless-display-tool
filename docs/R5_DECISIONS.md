@@ -1,26 +1,92 @@
 # R5 — Keputusan Extended Display (Riset & PoC)
 
-Status: **R5a selesai** (riset + PoC + keputusan). **R5b macOS diimplementasikan
-(eksperimental)**. R5b Windows belum (terblokir host).
+Status: **R5a selesai** (riset + PoC + keputusan). Jalur Extend yang dipilih
+adalah layar virtual murni wireless di macOS; integrasinya tetap eksperimental
+karena memakai API privat. Windows belum (terblokir host).
 
 ## Ringkasan keputusan
 
 | Platform | Keputusan | Dasar |
 |---|---|---|
-| **macOS** | **GO (eksperimental)** — diimplementasikan di R5b | PoC + E2E device semua assertion PASS |
+| **macOS** | **GO untuk prototipe virtual display; tetap eksperimental** | `CGVirtualDisplay` adalah API privat; probe runtime tidak menjamin ABI stabil |
 | **Windows** | **GO via driver IddCx Rust sendiri** (belum diimplementasi) | kontrol lifecycle penuh; signing sebagai gerbang rilis |
 
-## R5b macOS — implementasi (eksperimental)
+## Referensi implementasi pure-wireless
+
+- [BetterDisplay](https://betterdisplay.pro/guide/technical-reference/virtual-screen/)
+  membuat software display tanpa panel fisik. Dokumentasinya memisahkan
+  definisi layar, koneksi ke macOS, dan penyajian kontennya.
+- [MacVirtualDisplay](https://github.com/Joowonoil/MacVirtualDisplay#safe-display-layout-restore)
+  memakai layar virtual untuk alur remote; README menyebut aplikasi ini
+  proprietary dan tidak menerbitkan source, serta menyimpan/memulihkan layout.
+- [MultiScreenVisonPro](https://github.com/quebulm/MultiScreenVisonPro#current-status)
+  adalah PoC Vision Pro yang terbatas, lag, dan pengembangannya dihentikan.
+- [Agent Screen](https://github.com/Fanzzzd/agent-screen#known-limits)
+  memakai `CGVirtualDisplay` dan SkyLight; proyek ini menyatakan update macOS
+  dapat memerlukan patch dan distribusi Mac App Store tidak didukung.
+- [OpenDisplay](https://github.com/peetzweg/opendisplay#how-it-works) memakai
+  alur yang dekat dengan WDT: virtual display → ScreenCaptureKit → VideoToolbox;
+  README-nya juga menyebut `CGVirtualDisplay` dapat rusak setelah update macOS.
+- [vdisplay](https://github.com/pacifistazero/vdisplay) memakai API yang sama,
+  dengan perhatian pada identitas layar yang konsisten serta simpan/pulihkan
+  layout monitor.
+- [go-macos/virtualdisplay](https://pkg.go.dev/github.com/go-macos/virtualdisplay)
+  mendokumentasikan pengukuran pada macOS 26.6.2: mode yang diubah setelah
+  display dibuat dapat membuat pelepasan object tidak menghapus display sampai
+  proses pemilik keluar; penghapusan normal juga asynchronous. Ini laporan
+  pihak ketiga dan belum diverifikasi ulang pada host WDT macOS 27.2.1.
+
+Kesimpulannya, repo-repo ini membuktikan layar virtual tanpa perangkat tambahan
+bisa dibuat dan di-stream, tetapi tidak menyediakan API publik yang menjamin
+stabilitas lintas versi macOS. WDT mempertahankan label eksperimental sampai
+matriks versi, sleep/wake, perubahan layar, pemulihan layout, dan sesi berulang
+tervalidasi.
+
+## Riset REA lanjutan — 2026-12-13
+
+REA/Ghidra menganalisis `CoreDisplay` dari shared cache macOS 27.2.1 arm64.
+Export `CDVirtualDisplayCreate`, `CDVirtualDisplayApplySettings`, dan
+`CDVirtualDisplayDestroy` serta class `VirtualDisplayClient` terlihat.
+Dekompilasi menunjukkan create/apply melewati client proxy dan RPC internal; hasil
+dekompilasi ini menjelaskan jalur internal, bukan kontrak API publik atau bukti
+runtime bahwa semua versi berperilaku sama. Evidence bundle disimpan di
+`/tmp/wdt-rea-coredisplay-evidence-20261213.json`.
+
+Temuan praktis: WDT kini memberi identitas monitor berbeda untuk setiap
+`width×height@refresh`, lalu menunggu sampai dua detik setelah melepas object
+untuk memeriksa apakah CoreGraphics masih melaporkan display aktif. Jika masih
+aktif, sesi mengirim error yang menyarankan menutup WDT agar macOS dapat
+membersihkan display. Ini mitigasi terbatas; tidak membuktikan pemulihan tanpa
+restart setelah mode display berubah.
+
+`MacVirtualDisplay` merilis produk 1.4.0 dan mendeklarasikan macOS 14+ Apple
+Silicon, tetapi repository publik hanya berisi dokumentasi dan aset—source
+aplikasinya privat. `Agent Screen` menyebut rilis 0.1.x masih early development
+dan menggunakan API privat. `MultiScreenVisonPro` sendiri menyebut statusnya
+proof of concept dan pengembangan dihentikan. Ketiganya tidak mengubah syarat
+WDT: label Extended tetap eksperimental sampai matriks OS dan lifecycle WDT
+diuji langsung.
+
+Minimum OS global WDT tidak dinaikkan. Syarat macOS 14+ milik MacVirtualDisplay
+dan macOS 15+ milik Agent Screen adalah keputusan produk mereka, bukan bukti
+kompatibilitas WDT. Minimum khusus Extended baru ditetapkan setelah versi OS
+terendah lolos uji langsung.
+
+## R5b macOS — virtual display otomatis (eksperimental)
 
 Modul: `core/src/vdisplay/` (`mod.rs` + `macos.rs`).
-- `capability()` — cek keberadaan kelas privat (tanpa efek samping).
-- `VirtualDisplay::create(w,h,hz)` + `capture_id()` + `Drop` (lepas bersih).
+- `capability()` — cek kelas, selector, ABI encoding, dan export CoreDisplay
+  tanpa membuat display; preflight ini tidak membuktikan perilaku runtime.
+- `VirtualDisplay::create(w,h,hz)` memakai identitas per mode;
+  `close()` menunggu paling lama dua detik dan melaporkan jika display masih
+  aktif setelah object dilepas.
 - Guard main display: restore langsung bila display virtual merebut slot main,
   plus observer `NSApplicationDidChangeScreenParameters` (best-effort, main queue).
 - Integrasi: `CaptureTarget::{Display,Virtual}` di `sender_session`; pipeline
   membuat display virtual di thread capture dan melepasnya saat Stop.
-- Capability UI: `virtual_display` berasal dari probe nyata; opsi "Layar
-  tambahan" aktif + label **Eksperimental** (badge "Segera" disembunyikan).
+- Tidak memerlukan monitor, HDMI, atau dongle tambahan.
+- Capability UI: `virtual_display` berasal dari probe runtime; opsi virtual
+  terpisah diberi label **Eksperimental**.
 
 ### Bukti
 - `cargo run -p wdt-core --example virtual_display_probe` → **SEMUA PASS**
@@ -36,8 +102,8 @@ Modul: `core/src/vdisplay/` (`mod.rs` + `macos.rs`).
   bergerak tetap ~29 fps di mirror). Untuk merekam layar diam, tidak ada
   perubahan berarti memang tidak ada frame baru.
 - Observer hot-plug **best-effort** (main queue); kegagalan tidak fatal.
-- API privat: bisa berubah pada major release macOS → capability probe +
-  pesan error jelas (bukan crash). Fitur default dipilih eksplisit user.
+- API privat: bisa berubah pada major release macOS → preflight ABI + pesan
+  error dan cleanup timeout. Fitur default dipilih eksplisit user.
 - Belum diuji: sleep/wake dan perpindahan kabel/display saat Extended aktif.
 
 ---
@@ -82,11 +148,41 @@ di host ini — SCK melihat display virtual dan pipeline capture WDT yang ada
 langsung menangkap frame darinya. Pelepasan bersih (tidak ada display yatim;
 main display tidak berubah).
 
+Catatan lanjutan (13 Desember 2026): issue OpenDisplay #142 ternyata memuat
+lebih dari satu jalur kegagalan. Regresi versi 1.15.0 pada Mac M4 Pro/macOS
+26.5.2 dilaporkan pulih pada 1.16.1 setelah perubahan mempertahankan virtual
+display dan memasang ulang capture (#210, #157). Perbaikan terpisah #250
+memperketat pemeriksaan `CGDisplayIsInMirrorSet`: hasil `-1` untuk ID yang
+tidak dikenal tidak boleh dianggap sama dengan “sedang mirror”. PR #143 juga
+menambahkan jalur fallback `CGDisplayStream` bila ScreenCaptureKit tidak
+menemukan display. Jadi hasil PoC WDT di atas hanya membuktikan host dan sesi
+tersebut; ia belum menutup semua kasus SCK, ID display, atau mirror state.
+
+SDK macOS 27.2 menyediakan `CGGetOnlineDisplayList`, `CGDisplayIsOnline`, dan
+`CGDisplayIsInMirrorSet`. WDT kini memeriksa membership online lewat daftar
+CoreGraphics, active-list lewat `CGDisplay::active_displays()`, dan status
+mirror mentah (`0` = tidak mirrored, `1` = mirrored, nilai lain = unknown).
+Validasi create menunggu sekitar dua detik untuk state online/aktif, sementara
+enumerasi ScreenCaptureKit mencoba ulang hingga sepuluh kali bila ID belum
+muncul. Error framework/izin tetap langsung dikembalikan. Jalur capture macOS
+memiliki slot frame per SCStream dan menunggu maksimal satu interval frame;
+tidak adanya frame baru tidak lagi
+dicatat sebagai error tiap frame, sehingga desktop statis tidak memenuhi log
+dengan timeout palsu dan stop tetap diperiksa berkala.
+
+Sesi virtual saat ini dibatasi ke satu TV karena setiap pipeline membuat display
+virtual sendiri. Mirror fisik boleh memilih beberapa TV; tiap SCStream memakai
+slot terisolasi agar receiver tidak berebut frame.
+
+Fallback `CGDisplayStream` tidak ditambahkan: SDK macOS 27 menandainya obsolete
+sejak macOS 14/15. Jalur kompatibilitas baru perlu dasar uji lintas versi dan
+gerbang availability, bukan dipasang otomatis dari satu PR pihak ketiga.
+
 ### 1.3 Risiko & mitigasi
 
 | Risiko | Tingkat | Mitigasi |
 |---|---|---|
-| API privat berubah di major release macOS | Sedang | Isolasi di satu modul (`vdisplay/macos`), capability probe saat runtime (coba buat+lepas display), toggle eksperimental default OFF, fallback dokumentasi dummy-plug |
+| API privat berubah di major release macOS | Sedang | Isolasi di satu modul (`vdisplay/macos`), preflight ABI/runtime symbols, error saat gagal, toggle eksperimental default OFF; preflight tidak menguji perilaku |
 | Display virtual sempat jadi **main display** / masuk mirror set | Sedang | Referensi MIT menangani ini via `CGConfigureDisplayOrigin` + observer `NSApplicationDidChangeScreenParameters`; PoC sudah memverifikasi main display tetap (langkah 5) — R5b wajib port logika guard |
 | Symbol privat tak resolve di bawah hardened runtime | Rendah | `objc_getClass` runtime lookup; probe melaporkan jelas bila gagal (bukan crash) |
 | Distribusi (App Store) | Tidak relevan | WDT didistribusikan langsung (Tauri), bukan App Store |
@@ -157,8 +253,12 @@ Sekaligus menutup utang validasi **R4 Windows**:
 
 ## Langkah berikutnya
 
-1. R5b macOS (eksperimental, toggle OFF): port logika guard main-display +
-   lifecycle (create on Extended start, remove on Stop), capability probe.
-2. R5b Windows: fork `virtual-display-rs`, wiring IOCTL, installer flow —
-   diblokir validasi sampai host Windows ada.
-3. R6 (polish) tetap dapat dikerjakan paralel tanpa host Windows.
+1. Extended macOS tetap eksperimental sampai diuji pada versi OS minimum yang
+   didukung, serta melewati sleep/wake, hot-plug, perubahan mode, Stop/Start
+   berulang, dan pemulihan layout.
+2. R5b Windows tetap menunggu host Windows/WDK untuk implementasi dan signing.
+3. Riset adaptive bitrate WDT perlu mengalirkan metrik receiver ke sender dan
+   mengubah rate encoder secara dinamis; saat ini metrik WebRTC Android hanya
+   dipakai untuk overlay dan encoder sender memakai quality/cap statis. Uji
+   jaringan campuran dari T6 juga belum lengkap.
+4. R6 (polish) tetap dapat dikerjakan paralel tanpa host Windows.

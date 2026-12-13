@@ -80,4 +80,5 @@
     <string name="btn_disconnect_label">Disconnect</string>
     <string name="btn_hide_session_label">Close</string>
     <string name="btn_hide_session_description">Close session panel</string>
+    <string name="remote_input_enabled">TV remote controls the Mac while streaming</string>
 </resources>

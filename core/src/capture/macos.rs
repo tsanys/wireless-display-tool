@@ -4,16 +4,17 @@
 //! di host: **~45 ms/frame** (≈22 fps ceiling) karena tiap frame menempuh
 //! roundtrip window-server; itu bottleneck utama pipeline (T6).
 //!
-//! Sekarang: satu [`SCStream`] dibuat sekali di `new()`, dan delegate
-//! `SCStreamOutput` menerima `CMSampleBuffer` secara kontinu (dijalankan di
-//! queue dispatch sendiri). Frame terbaru disimpan di slot (mutex+condvar)
-//! sehingga **selalu frame terbaru, memori terbatas** (tanpa antrean).
-//! `capture_frame()` menunggu frame berikutnya di slot.
+//! Setiap [`SCStream`] memiliki slot frame sendiri. Delegate `SCStreamOutput`
+//! menerima `CMSampleBuffer` secara kontinu (di queue dispatch sendiri); frame
+//! memakai latest-wins agar memori terbatas dan beberapa receiver tidak saling
+//! mengambil frame.
 //!
 //! Izin Screen Recording dicek dulu; tanpa izin → error jelas, bukan crash.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread;
 use std::time::Duration;
 
 use core_graphics::display::CGDisplay;
@@ -59,7 +60,7 @@ impl FrameSlot {
     fn put(&self, frame: Frame) {
         if let Ok(mut slot) = self.frame.lock() {
             *slot = Some(frame);
-            self.ready.notify_one();
+            self.ready.notify_all();
         }
     }
 
@@ -78,21 +79,23 @@ impl FrameSlot {
             slot = guard;
         }
     }
-
-    fn clear(&self) {
-        if let Ok(mut slot) = self.frame.lock() {
-            *slot = None;
-        }
-    }
 }
 
-/// Slot global: satu stream capture aktif per proses (didokumentasikan).
-/// Pipeline membuat satu capturer per sesi mirror, dan `Drop` menghentikan
-/// stream sebelum capturer berikutnya dibuat (stop_pipeline men-join thread),
-/// jadi tidak ada dua stream bersamaan.
-fn slot() -> &'static FrameSlot {
-    static SLOT: OnceLock<FrameSlot> = OnceLock::new();
-    SLOT.get_or_init(FrameSlot::new)
+/// Setiap object SCStream dipetakan ke slot tersendiri agar pipeline beberapa
+/// receiver tidak berebut frame yang sama dari slot global.
+fn stream_slots() -> &'static Mutex<HashMap<usize, Arc<FrameSlot>>> {
+    static SLOTS: OnceLock<Mutex<HashMap<usize, Arc<FrameSlot>>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn slot_for_stream(stream_id: usize) -> Option<Arc<FrameSlot>> {
+    stream_slots().lock().ok()?.get(&stream_id).cloned()
+}
+
+fn unregister_stream(stream_id: usize) {
+    if let Ok(mut slots) = stream_slots().lock() {
+        slots.remove(&stream_id);
+    }
 }
 
 // Delegate `SCStreamOutput`: salin frame BGRA ke slot (latest-wins).
@@ -108,7 +111,7 @@ define_class!(
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn did_output(
             &self,
-            _stream: &SCStream,
+            stream: &SCStream,
             sample_buffer: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
@@ -117,8 +120,10 @@ define_class!(
             }
             // SAFETY: sample_buffer valid selama callback; kami menyalin
             // datanya keluar (tidak menyimpan pointer).
-            if let Some(frame) = unsafe { frame_from_sample_buffer(sample_buffer) } {
-                slot().put(frame);
+            if let Some(frame) = unsafe { frame_from_sample_buffer(sample_buffer) }
+                && let Some(slot) = slot_for_stream(stream as *const SCStream as usize)
+            {
+                slot.put(frame);
             }
         }
     }
@@ -178,6 +183,8 @@ pub struct MacosCapturer {
     width: u32,
     height: u32,
     stream: Retained<SCStream>,
+    stream_id: usize,
+    frame_slot: Arc<FrameSlot>,
     /// Queue dispatch untuk delegate (harus hidup selama stream).
     _queue: dispatch2::DispatchRetained<DispatchQueue>,
     /// Delegate harus tetap hidup (di-retain stream, tapi kita simpan juga).
@@ -195,12 +202,16 @@ impl ScreenCapturer for MacosCapturer {
     }
 
     fn capture_frame(&mut self) -> Result<Frame, CaptureError> {
-        slot().take_wait(FRAME_TIMEOUT).ok_or_else(|| {
+        self.frame_slot.take_wait(FRAME_TIMEOUT).ok_or_else(|| {
             CaptureError::Frame(format!(
                 "tidak ada frame SCStream dalam {} dtk",
                 FRAME_TIMEOUT.as_secs()
             ))
         })
+    }
+
+    fn capture_frame_timeout(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
+        Ok(self.frame_slot.take_wait(timeout))
     }
 
     fn display_size(&self) -> (u32, u32) {
@@ -240,13 +251,9 @@ impl MacosCapturer {
             )));
         }
 
-        // Bersihkan sisa frame sesi sebelumnya.
-        slot().clear();
-
         // SAFETY: seluruh blok mengikuti kontrak SCK standar.
         unsafe {
-            let content = get_shareable_content()?;
-            let display = find_display(&content, display_id)?;
+            let display = find_display_with_retry(display_id)?;
 
             let empty: Retained<NSArray<SCWindow>> = NSArray::from_slice(&[]);
             let filter: Retained<SCContentFilter> = msg_send![
@@ -285,12 +292,21 @@ impl MacosCapturer {
                     CaptureError::Session(format!("addStreamOutput gagal: {e}"))
                 })?;
 
+            let frame_slot = Arc::new(FrameSlot::new());
+            let stream_id = &*stream as *const SCStream as usize;
+            stream_slots()
+                .lock()
+                .map_err(|_| CaptureError::Session("registry ScreenCaptureKit rusak".into()))?
+                .insert(stream_id, frame_slot.clone());
+
             stream.startCaptureWithCompletionHandler(None);
 
             Ok(Self {
                 width,
                 height,
                 stream,
+                stream_id,
+                frame_slot,
                 _queue: queue,
                 _delegate: delegate,
             })
@@ -343,10 +359,55 @@ fn parse_display_id(display_id: &str) -> Result<u32, CaptureError> {
 
 impl Drop for MacosCapturer {
     fn drop(&mut self) {
+        unregister_stream(self.stream_id);
         // SAFETY: menghentikan stream milik sendiri; idempoten.
         unsafe {
             self.stream.stopCaptureWithCompletionHandler(None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(pixel: u8) -> Frame {
+        Frame {
+            width: 1,
+            height: 1,
+            stride: 4,
+            format: PixelFormat::Bgra8,
+            data: vec![pixel; 4],
+        }
+    }
+
+    #[test]
+    fn screen_capture_streams_keep_frames_in_separate_slots() {
+        let first_id = usize::MAX - 10;
+        let second_id = usize::MAX - 11;
+        let first_slot = Arc::new(FrameSlot::new());
+        let second_slot = Arc::new(FrameSlot::new());
+
+        {
+            let mut slots = stream_slots().lock().unwrap();
+            slots.insert(first_id, first_slot.clone());
+            slots.insert(second_id, second_slot.clone());
+        }
+
+        slot_for_stream(first_id).unwrap().put(frame(0x11));
+        slot_for_stream(second_id).unwrap().put(frame(0x22));
+
+        assert_eq!(
+            first_slot.take_wait(Duration::ZERO).unwrap().data,
+            vec![0x11; 4]
+        );
+        assert_eq!(
+            second_slot.take_wait(Duration::ZERO).unwrap().data,
+            vec![0x22; 4]
+        );
+
+        unregister_stream(first_id);
+        unregister_stream(second_id);
     }
 }
 
@@ -391,15 +452,45 @@ fn find_display(
     // SAFETY: accessor ObjC standar pada objek hasil query SCK.
     unsafe {
         let displays = content.displays();
+        let mut available = Vec::new();
         for i in 0..displays.count() {
             let display = displays.objectAtIndex(i);
-            if display.displayID() == display_id {
+            let id = display.displayID();
+            available.push(id);
+            if id == display_id {
                 return Ok(display);
             }
         }
+        Err(CaptureError::NoDisplay(format!(
+            "display cg:{display_id} tidak ada di shareable content (ID SCK: {available:?})"
+        )))
     }
+}
+
+/// SCK kadang memerlukan beberapa enumerasi setelah WindowServer membuat
+/// virtual display. Retry hanya saat content berhasil didapat tetapi ID target
+/// belum muncul; error izin/framework tetap langsung dikembalikan.
+fn find_display_with_retry(display_id: u32) -> Result<Retained<SCDisplay>, CaptureError> {
+    const RETRIES: usize = 10;
+    const RETRY_DELAY: Duration = Duration::from_millis(200);
+
+    let mut last_missing = String::new();
+    for attempt in 0..RETRIES {
+        let content = get_shareable_content()?;
+        match find_display(&content, display_id) {
+            Ok(display) => return Ok(display),
+            Err(error) => last_missing = error.to_string(),
+        }
+        if attempt + 1 < RETRIES {
+            thread::sleep(RETRY_DELAY);
+        }
+    }
+
+    let active_ids = CGDisplay::active_displays()
+        .map(|ids| ids.into_iter().map(|id| id as u32).collect::<Vec<_>>())
+        .unwrap_or_default();
     Err(CaptureError::NoDisplay(format!(
-        "display cg:{display_id} tidak ada di shareable content"
+        "virtual display cg:{display_id} aktif di CoreGraphics tetapi tidak muncul di ScreenCaptureKit setelah {RETRIES} enumerasi; ID CoreGraphics aktif: {active_ids:?}; terakhir: {last_missing}"
     )))
 }
 

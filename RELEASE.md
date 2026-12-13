@@ -25,16 +25,18 @@ git push origin v0.1.0
 
 Workflow berjalan untuk tag `v*`, membangun ketiga artefak, lalu membuat
 GitHub Release bertajuk `Wireless Display Tool v0.1.0` dengan catatan rilis
-otomatis (`--generate-notes`).
+otomatis (`--generate-notes`) dan file `SHA256SUMS` untuk memeriksa integritas
+unduhan.
 
 ### Opsi B — manual (publish / unggah ulang)
 
-Jalankan `Release` via **Actions → Release → Run workflow** dan isi `tag`
-(mis. `v0.1.1`). Ini **bukan dry run**: setelah build selesai, job publish
-akan membuat atau memperbarui GitHub Release. Jika tag belum ada,
-`gh release create` membuat tag dari branch default. Jika Release dengan tag
-tersebut sudah ada, artefak akan diunggah ulang (`--clobber`). Jangan gunakan
-tag versi baru untuk sekadar menguji build.
+Jalankan `Release` via **Actions → Release → Run workflow** dan isi tag yang
+sudah ada serta sudah dipush (mis. `v0.1.3`). Workflow membangun tepat commit
+tag itu, terlepas dari branch yang dipilih saat menjalankan workflow. Ini
+**bukan dry run**: setelah build selesai, job publish akan membuat atau
+memperbarui GitHub Release. Jika Release dengan tag tersebut sudah ada,
+artefak akan diunggah ulang (`--clobber`). Jangan gunakan tag versi baru untuk
+sekadar menguji build.
 
 Untuk menguji build tanpa publish, workflow perlu memiliki input `dry_run` dan
 menonaktifkan job publish saat input tersebut aktif.
@@ -79,6 +81,16 @@ Samakan versi aplikasi sebelum tag:
 - `receiver-app/app/build.gradle.kts` → `versionName` dan naikkan `versionCode`
 
 ## Verifikasi manual artefak
+
+Di macOS atau Linux, setelah mengunduh semua file release ke folder yang sama,
+jalankan:
+
+```bash
+shasum -a 256 -c SHA256SUMS
+```
+
+Manifest mendeteksi file rusak atau berubah dibanding manifest yang diunduh.
+Pemeriksaan ini tidak menggantikan code signing atau notarization.
 
 - **.dmg**: buka di macOS, pastikan aplikasi berjalan dan dapat menemukan TV
   (butuh izin Screen Recording + Local Network).

@@ -15,7 +15,7 @@ interface PairingInfo {
   displayName: string;
 }
 
-interface ReceiverView { deviceId?: string; deviceName?: string }
+interface ReceiverView { deviceId?: string; deviceName?: string; audioSupported?: boolean }
 interface MirrorStatus {
   state: "idle" | "offering" | "connecting" | "connected" | "error";
   message?: string;
@@ -33,6 +33,7 @@ interface CapabilityReport {
   virtualDisplay: CapabilityState;
   systemAudioCapture: CapabilityState;
   receiverAudio: boolean;
+  remoteInput: boolean;
 }
 interface PipelineInfo {
   width: number;
@@ -44,7 +45,7 @@ interface PipelineInfo {
 interface PipelineStats { frames: number; skipped: number; errors: number; fps: number }
 
 type AudioRoute = "laptop" | "tv" | "both" | "muted";
-type DisplayMode = "mirror" | "extended";
+type DisplayMode = "mirror" | "virtual";
 type VideoResolution = "p1080" | "p720";
 type VideoFps = "fps30" | "fps60";
 type VideoQuality = "balanced" | "sharp";
@@ -90,6 +91,8 @@ let pairingInfo: PairingInfo | null = null;
 let capabilities: CapabilityReport | null = null;
 let receivers: ReceiverView[] = [];
 let selectedReceiver = "";
+let selectedReceivers = new Set<string>();
+let selectionInitialized = false;
 let displayMode: DisplayMode = "mirror";
 let selectedDisplayId = "";
 let displayNotice = "";
@@ -101,6 +104,8 @@ let audioNotice: string | null = null;
 let mirrorStatus: MirrorStatus = { state: "idle" };
 let pipelineInfo: PipelineInfo | null = null;
 let pipelineStats: PipelineStats | null = null;
+let remoteInputEnabled = false;
+let remoteInputNotice: string | null = null;
 
 function humanizeDeviceId(deviceId?: string): string {
   const raw = deviceId?.trim();
@@ -114,6 +119,24 @@ function humanizeDeviceId(deviceId?: string): string {
 function receiverName(deviceId?: string): string {
   const receiver = receivers.find((candidate) => candidate.deviceId === deviceId);
   return receiver?.deviceName?.trim() || humanizeDeviceId(deviceId);
+}
+
+function selectedReceiverIds(): string[] {
+  return [...selectedReceivers];
+}
+
+function selectedReceiversSupportAudio(): boolean {
+  const ids = selectedReceiverIds();
+  return ids.length > 0 && ids.every((id) =>
+    receivers.find((receiver) => receiver.deviceId === id)?.audioSupported ?? capabilities?.receiverAudio ?? false,
+  );
+}
+
+function selectedReceiverSummary(): string {
+  const ids = selectedReceiverIds();
+  if (ids.length === 0) return t("Belum dipilih");
+  if (ids.length === 1) return receiverName(ids[0]);
+  return tf("{n} TV dipilih", { n: ids.length });
 }
 
 function selectedDisplay(): DisplayInfo | undefined {
@@ -138,13 +161,13 @@ function sessionCopy(): { kicker: string; title: string; description: string } {
     return {
       kicker: t("Koneksi aktif"),
       title: t("Layar sedang dibagikan"),
-      description: tf("{tv} menerima tampilan dari laptop ini.", { tv: receiverName(selectedReceiver) }),
+      description: tf("{tv} menerima tampilan dari laptop ini.", { tv: selectedReceiverSummary() }),
     };
   }
   if (busyStates.has(mirrorStatus.state)) {
     return {
       kicker: mirrorStatus.state === "offering" ? t("Menyiapkan sesi") : t("Hampir selesai"),
-      title: tf("Menghubungkan ke {tv}…", { tv: receiverName(selectedReceiver) }),
+      title: tf("Menghubungkan ke {tv}…", { tv: selectedReceiverSummary() }),
       description: t("Biarkan WDT Receiver tetap terbuka di TV."),
     };
   }
@@ -155,7 +178,7 @@ function sessionCopy(): { kicker: string; title: string; description: string } {
       description: t("Periksa TV dan jaringan, lalu coba lagi."),
     };
   }
-  if (selectedReceiver) {
+  if (selectedReceivers.size > 0) {
     return {
       kicker: t("TV siap menerima layar"),
       title: t("Siap berbagi"),
@@ -233,24 +256,39 @@ function renderReceivers(): void {
     empty.append(title, detail);
     container.appendChild(empty);
     selectedReceiver = "";
+    selectedReceivers.clear();
     return;
   }
 
-  if (!receivers.some((receiver) => (receiver.deviceId ?? "") === selectedReceiver)) {
-    selectedReceiver = receivers[0].deviceId ?? "";
+  const connectedIds = new Set(receivers.map((receiver) => receiver.deviceId ?? "").filter(Boolean));
+  for (const id of selectedReceivers) {
+    if (!connectedIds.has(id)) selectedReceivers.delete(id);
   }
+  if (!selectionInitialized) {
+    const firstId = receivers[0].deviceId ?? "";
+    if (firstId) selectedReceivers.add(firstId);
+    selectionInitialized = true;
+  }
+  if (!selectedReceivers.has(selectedReceiver)) selectedReceiver = selectedReceivers.values().next().value ?? "";
   for (const receiver of receivers) {
     const id = receiver.deviceId ?? "";
     const button = document.createElement("button");
     button.type = "button";
-    button.className = `receiver-choice${selectedReceiver === id ? " selected" : ""}`;
-    button.setAttribute("aria-pressed", String(selectedReceiver === id));
+    const selected = selectedReceivers.has(id);
+    button.className = `receiver-choice${selected ? " selected" : ""}`;
+    button.setAttribute("aria-pressed", String(selected));
+    button.disabled = busyStates.has(mirrorStatus.state) || mirrorStatus.state === "connected";
     button.innerHTML = `
       <span class="receiver-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M9 21h6M12 18v3"/></svg></span>
       <span><strong>${receiver.deviceName?.trim() || humanizeDeviceId(id)}</strong><small>${t("Terhubung dan siap")}</small></span>
       <span class="selected-check" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg></span>`;
     button.onclick = () => {
-      selectedReceiver = id;
+      if (selectedReceivers.has(id)) selectedReceivers.delete(id);
+      else selectedReceivers.add(id);
+      selectedReceiver = selectedReceivers.has(selectedReceiver)
+        ? selectedReceiver
+        : (selectedReceivers.values().next().value ?? "");
+      if (!selectedReceiver && selectedReceivers.has(id)) selectedReceiver = id;
       restoreSettings();
       persistSettings();
       renderAll();
@@ -261,12 +299,15 @@ function renderReceivers(): void {
 
 function renderCapabilities(): void {
   if (!capabilities) return;
-  const extendedInput = document.querySelector<HTMLInputElement>('input[name="display-mode"][value="extended"]')!;
-  extendedInput.disabled = !capabilities.virtualDisplay.available;
-  $("extended-option").classList.toggle("is-disabled", extendedInput.disabled);
-  $("extended-badge").hidden = capabilities.virtualDisplay.available;
-  $("extended-reason").textContent = capabilities.virtualDisplay.available
-    ? "Eksperimental · macOS memakai API tidak resmi; bisa berubah setelah pembaruan sistem"
+  const virtualInput = document.querySelector<HTMLInputElement>('input[name="display-mode"][value="virtual"]')!;
+  const virtualOption = $("virtual-extended-option");
+  virtualOption.hidden = !capabilities.virtualDisplay.available;
+  virtualInput.disabled = !capabilities.virtualDisplay.available;
+  virtualOption.classList.toggle("is-disabled", virtualInput.disabled);
+  const virtualReason = $("virtual-extended-reason");
+  virtualReason.hidden = !capabilities.virtualDisplay.available || displayMode !== "virtual";
+  virtualReason.textContent = capabilities.virtualDisplay.available
+    ? t("Eksperimental · memakai API macOS tidak resmi dan dapat berubah setelah pembaruan sistem.")
     : (capabilities.virtualDisplay.reason ?? t("Belum tersedia"));
 
   ensureSelectedDisplay();
@@ -281,17 +322,20 @@ function renderCapabilities(): void {
   }
   if (capabilities.displays.length === 0) {
     const option = document.createElement("option");
+    option.value = "";
     option.textContent = t("Tidak ada layar tersedia");
     displaySelect.appendChild(option);
   }
-  $("display-source-control").hidden = displayMode !== "mirror";
+  $("display-source-control").hidden = displayMode === "virtual";
   const displayNote = $("display-source-note");
   displayNote.classList.toggle("notice", Boolean(displayNotice));
-  displayNote.textContent = displayNotice || (capabilities.displays.length > 1
-    ? tf("{n} layar terdeteksi. Pilih layar yang ingin ditampilkan.", { n: capabilities.displays.length })
-    : t("Layar ini akan dicerminkan ke TV."));
+  displayNote.textContent = displayNotice || (displayMode === "virtual"
+    ? t("WDT akan membuat layar virtual sementara untuk sesi ini tanpa perangkat tambahan.")
+    : capabilities.displays.length > 1
+      ? tf("{n} layar terdeteksi. Pilih layar yang ingin ditampilkan.", { n: capabilities.displays.length })
+      : t("Layar ini akan dicerminkan ke TV."));
 
-  const tvAudioAvailable = capabilities.systemAudioCapture.available && capabilities.receiverAudio;
+  const tvAudioAvailable = capabilities.systemAudioCapture.available && selectedReceiversSupportAudio();
   for (const value of ["tv", "both"] as const) {
     const input = document.querySelector<HTMLInputElement>(`input[name="audio-route"][value="${value}"]`)!;
     input.disabled = !tvAudioAvailable;
@@ -300,7 +344,15 @@ function renderCapabilities(): void {
   $("audio-reason").textContent = tvAudioAvailable
     ? t("Audio sistem dapat dikirim ke TV.")
     : (capabilities.systemAudioCapture.reason
-        ?? (capabilities.receiverAudio ? t("Audio TV belum siap.") : t("TV ini belum mendukung audio.")));
+        ?? (selectedReceiversSupportAudio() ? t("Audio TV belum siap.") : t("TV ini belum mendukung audio.")));
+
+  const remoteInput = $("remote-input-setting");
+  remoteInput.hidden = !capabilities.remoteInput || !isTauri;
+  const remoteInputToggle = $("remote-input-toggle") as HTMLInputElement;
+  remoteInputToggle.checked = remoteInputEnabled;
+  $("remote-input-note").textContent = remoteInputNotice || (remoteInputEnabled
+    ? t("Tombol arah/OK dari TV mengontrol antarmuka di Mac.")
+    : t("Arah dan OK diteruskan saat TV sedang streaming. Tombol Back dan Menu tetap ditangani di TV."));
 
   // Peringatan jujur per route.
   const warning = $("audio-warning");
@@ -328,21 +380,21 @@ function renderSession(): void {
   $("session-title").textContent = copy.title;
   $("session-description").textContent = copy.description;
   document.body.dataset.sessionState = mirrorStatus.state;
-  document.body.dataset.hasReceiver = String(Boolean(selectedReceiver));
+  document.body.dataset.hasReceiver = String(selectedReceivers.size > 0);
 
-  const tvName = selectedReceiver ? receiverName(selectedReceiver) : t("Belum dipilih");
-  $("tv-device-label").textContent = selectedReceiver ? tvName : "TV tujuan";
+  const tvName = selectedReceiverSummary();
+  $("tv-device-label").textContent = selectedReceivers.size > 0 ? tvName : t("TV tujuan");
   $("tv-screen-label").textContent = mirrorStatus.state === "connected"
     ? t("Terhubung")
     : busyStates.has(mirrorStatus.state)
       ? t("Menghubungkan…")
       : mirrorStatus.state === "error"
         ? t("Koneksi membutuhkan perhatian")
-        : selectedReceiver ? t("TV dipilih") : t("Menunggu TV");
+        : selectedReceivers.size > 0 ? t("TV dipilih") : t("Menunggu TV");
   $("summary-tv").textContent = tvName;
   $("summary-display").textContent = displayMode === "mirror"
     ? (selectedDisplay()?.name ?? "Cerminkan layar")
-    : t("Layar tambahan");
+    : t("Layar virtual (eksperimental)");
   $("summary-audio").textContent = t(AUDIO_ROUTE_ID[audioRoute]);
   $("summary-quality").textContent = `${VIDEO_RESOLUTION_LABELS[videoSettings.resolution]} · ${VIDEO_FPS_LABELS[videoSettings.frameRate]} · ${t(VIDEO_QUALITY_ID[videoSettings.quality])}`;
 
@@ -362,29 +414,43 @@ function renderSession(): void {
 
   const isBusy = busyStates.has(mirrorStatus.state);
   const isConnected = mirrorStatus.state === "connected";
+  const virtualMultiReceiver = displayMode === "virtual" && selectedReceivers.size > 1;
+  $("receiver-select-note").textContent = virtualMultiReceiver
+    ? t("Layar virtual saat ini hanya mendukung satu TV per sesi.")
+    : isBusy || isConnected
+    ? t("Pilihan TV terkunci selama streaming. Hentikan sesi untuk mengubah tujuan.")
+    : t("Pilih satu atau beberapa TV yang akan menerima layar.");
   const settingsLocked = isBusy || isConnected;
   // Mode tampilan terkunci saat sesi aktif; route audio BOLEH diubah saat
   // connected (live switching tanpa putus video), hanya terkunci saat
   // transisi (offering/connecting).
   document.querySelectorAll<HTMLInputElement>('input[name="display-mode"]').forEach((input) => {
-    const capabilityDisabled = input.value === "extended" && !capabilities?.virtualDisplay.available;
+    const capabilityDisabled = input.value === "virtual" && !capabilities?.virtualDisplay.available;
     input.disabled = settingsLocked || capabilityDisabled;
   });
   document.querySelectorAll<HTMLInputElement>('input[name="audio-route"]').forEach((input) => {
     const capabilityDisabled =
       ["tv", "both"].includes(input.value) &&
-      !(capabilities?.systemAudioCapture.available && capabilities?.receiverAudio);
+      !(capabilities?.systemAudioCapture.available && selectedReceiversSupportAudio());
     input.disabled = isBusy || capabilityDisabled || audioRouteChanging;
   });
   const displaySelect = $("display-source") as HTMLSelectElement;
-  displaySelect.disabled = settingsLocked || displayMode !== "mirror" || !selectedDisplayId;
+  displaySelect.disabled = settingsLocked || displayMode === "virtual" || !selectedDisplayId;
   ($("video-resolution") as HTMLSelectElement).disabled = settingsLocked;
   ($("video-fps") as HTMLSelectElement).disabled = settingsLocked;
   ($("video-quality") as HTMLSelectElement).disabled = settingsLocked;
   $("video-settings-note").textContent = `${VIDEO_RESOLUTION_LABELS[videoSettings.resolution]} · ${VIDEO_FPS_LABELS[videoSettings.frameRate]} · ${t(VIDEO_QUALITY_ID[videoSettings.quality])}`;
 
   const start = $("btn-start") as HTMLButtonElement;
-  start.disabled = !selectedReceiver || !selectedDisplayId || !pairingInfo?.serverRunning || isBusy || isConnected;
+  const needsDisplaySource = displayMode === "mirror";
+  const modeAvailable = displayMode === "virtual" ? capabilities?.virtualDisplay.available : true;
+  start.disabled = selectedReceivers.size === 0
+    || (needsDisplaySource && !selectedDisplayId)
+    || virtualMultiReceiver
+    || !modeAvailable
+    || !pairingInfo?.serverRunning
+    || isBusy
+    || isConnected;
   start.hidden = isConnected;
   $("start-label").textContent = isBusy
     ? t("Menghubungkan…")
@@ -427,7 +493,7 @@ async function switchAudioRoute(next: AudioRoute, previous: AudioRoute): Promise
 function renderDiagnostics(): void {
   $("diagnostic-server").textContent = pairingInfo?.serverRunning ? t("Aktif") : t("Tidak aktif");
   $("diagnostic-address").textContent = pairingInfo?.serverRunning ? `${pairingInfo.ip}:${pairingInfo.port}` : "—";
-  $("diagnostic-tv").textContent = selectedReceiver ? receiverName(selectedReceiver) : t("Belum terhubung");
+  $("diagnostic-tv").textContent = selectedReceivers.size > 0 ? selectedReceiverSummary() : t("Belum terhubung");
   $("diagnostic-session").textContent = mirrorStatus.state;
   $("diagnostic-pipeline").textContent = pipelineInfo
     ? `${pipelineInfo.width}×${pipelineInfo.height}@${pipelineInfo.fps} · PT ${pipelineInfo.payloadType}`
@@ -460,7 +526,15 @@ function restoreSettings(): void {
   let savedDisplayId = "";
   try {
     const saved = JSON.parse(localStorage.getItem(`wdt:settings:${selectedReceiver}`) ?? "null");
-    if (saved?.displayMode === "mirror" || saved?.displayMode === "extended") displayMode = saved.displayMode;
+    if (saved?.displayMode === "mirror" || saved?.displayMode === "virtual") {
+      displayMode = saved.displayMode;
+    } else if (saved?.displayMode === "extended") {
+      // Preferensi lama berarti layar virtual eksperimental.
+      displayMode = "virtual";
+    } else if (saved?.displayMode === "physical") {
+      // Preferensi sementara lama memakai layar yang dipilih sebagai sumber mirror.
+      displayMode = "mirror";
+    }
     if (typeof saved?.displayId === "string") savedDisplayId = saved.displayId;
     if (isAudioRoute(saved?.audioRoute)) audioRoute = saved.audioRoute;
     if (isVideoResolution(saved?.videoSettings?.resolution)) videoSettings.resolution = saved.videoSettings.resolution;
@@ -469,9 +543,11 @@ function restoreSettings(): void {
   } catch {
     // Setting lama yang korup diabaikan; default aman tetap digunakan.
   }
-  if (!capabilities?.virtualDisplay.available) displayMode = "mirror";
+  if (displayMode === "virtual" && !capabilities?.virtualDisplay.available) {
+    displayMode = "mirror";
+  }
   // Route TV/Both butuh capture sistem + receiver audio; kalau tidak, turun ke Laptop.
-  if (["tv", "both"].includes(audioRoute) && !(capabilities?.systemAudioCapture.available && capabilities?.receiverAudio)) {
+  if (["tv", "both"].includes(audioRoute) && !(capabilities?.systemAudioCapture.available && selectedReceiversSupportAudio())) {
     audioRoute = "laptop";
   }
   displayNotice = "";
@@ -525,15 +601,16 @@ async function refreshAll(): Promise<void> {
     ];
     capabilities = {
       displays: mock === "single" ? mockDisplays.slice(0, 1) : mockDisplays,
-      virtualDisplay: { available: false, reason: "Komponen layar tambahan masih dalam pengembangan" },
+      virtualDisplay: { available: false, reason: "Layar virtual macOS tidak tersedia di mode pratinjau." },
       systemAudioCapture: mock === "no-audio"
         ? { available: false, reason: "Izin Screen Recording belum diberikan untuk WDT." }
         : { available: true, reason: undefined },
       receiverAudio: mock !== "no-audio",
+      remoteInput: false,
     };
     receivers = mock === "empty" || mock === "server-error" ? [] : [
-      { deviceId: "tv-ruang-keluarga", deviceName: "TV Ruang Keluarga" },
-      { deviceId: "tv-studio", deviceName: "TV Studio" },
+      { deviceId: "tv-ruang-keluarga", deviceName: "TV Ruang Keluarga", audioSupported: mock !== "no-audio" },
+      { deviceId: "tv-studio", deviceName: "TV Studio", audioSupported: mock !== "no-audio" },
     ];
     mirrorStatus = mock === "connected"
       ? { state: "connected" }
@@ -546,7 +623,11 @@ async function refreshAll(): Promise<void> {
       pipelineInfo = { width: 1920, height: 1080, fps: 30, ssrc: 1938472, payloadType: 96 };
       pipelineStats = { frames: 1834, skipped: 2, errors: 0, fps: 29.7 };
     }
-    if (!selectedReceiver && receivers.length > 0) selectedReceiver = receivers[0].deviceId ?? "";
+    if (!selectionInitialized && receivers.length > 0) {
+      selectedReceiver = receivers[0].deviceId ?? "";
+      if (selectedReceiver) selectedReceivers.add(selectedReceiver);
+      selectionInitialized = true;
+    }
     restoreSettings();
     ($("device-name-input") as HTMLInputElement).value = pairingInfo.displayName;
     renderAll();
@@ -570,8 +651,10 @@ async function refreshAll(): Promise<void> {
   if (capabilityResult.status === "fulfilled") capabilities = capabilityResult.value;
   ensureSelectedDisplay();
 
-  if (!selectedReceiver && receivers.length > 0) {
+  if (!selectionInitialized && receivers.length > 0) {
     selectedReceiver = receivers[0].deviceId ?? "";
+    if (selectedReceiver) selectedReceivers.add(selectedReceiver);
+    selectionInitialized = true;
     restoreSettings();
   }
   if (pairingInfo.displayName) {
@@ -598,8 +681,9 @@ function bindControls(): void {
   document.querySelectorAll<HTMLInputElement>('input[name="display-mode"]').forEach((input) => {
     input.addEventListener("change", () => {
       displayMode = input.value as DisplayMode;
-      persistSettings();
+      displayNotice = "";
       renderCapabilities();
+      persistSettings();
       renderSession();
     });
   });
@@ -621,6 +705,24 @@ function bindControls(): void {
     renderCapabilities();
     renderSession();
   });
+  $("remote-input-toggle").addEventListener("change", async (event) => {
+    const toggle = event.currentTarget as HTMLInputElement;
+    const previous = remoteInputEnabled;
+    const enabled = toggle.checked;
+    remoteInputNotice = null;
+    try {
+      await invoke("set_remote_input_enabled", { enabled });
+      remoteInputEnabled = enabled;
+    } catch (error) {
+      remoteInputEnabled = previous;
+      toggle.checked = previous;
+      const message = String(error);
+      remoteInputNotice = message.includes("Pengaturan Sistem")
+        ? t("Izinkan WDT mengontrol komputer di Pengaturan Sistem > Privasi & Keamanan, lalu aktifkan remote input lagi.")
+        : message;
+    }
+    renderCapabilities();
+  });
   document.querySelectorAll<HTMLInputElement>('input[name="audio-route"]').forEach((input) => {
     input.addEventListener("change", () => {
       const next = input.value as AudioRoute;
@@ -640,11 +742,12 @@ function bindControls(): void {
 
   $("btn-start").onclick = async () => {
     mirrorStatus = { state: "offering" };
-    renderSession();
+    renderAll();
     try {
       await invoke("start_sharing", {
         settings: {
           receiverId: selectedReceiver,
+          receiverIds: selectedReceiverIds(),
           displayMode: displayMode === "mirror"
             ? { kind: "mirror", displayId: selectedDisplayId }
             : { kind: "extended", width: 1920, height: 1080, refreshHz: 30 },
@@ -733,7 +836,14 @@ function bindControls(): void {
 async function bindEvents(): Promise<void> {
   if (!isTauri) return;
   await listen("receiver-joined", () => void refreshAll());
-  await listen("receiver-left", () => void refreshAll());
+  await listen<{ deviceId?: string }>("receiver-left", (event) => {
+    const id = event.payload.deviceId;
+    if (id) {
+      selectedReceivers.delete(id);
+      if (selectedReceiver === id) selectedReceiver = selectedReceivers.values().next().value ?? "";
+    }
+    void refreshAll();
+  });
   await listen<MirrorStatus>("mirror-status", (event) => {
     mirrorStatus = event.payload;
     if (mirrorStatus.state === "idle") {
@@ -757,6 +867,10 @@ async function bindEvents(): Promise<void> {
     audioNotice = event.payload.message;
     audioStats = null;
     renderAll();
+  });
+  await listen<{ enabled: boolean }>("remote-input-state", (event) => {
+    remoteInputEnabled = event.payload.enabled;
+    renderCapabilities();
   });
   await listen("server-status", () => void refreshAll());
   await listen("identity-changed", () => void refreshAll());

@@ -156,7 +156,12 @@ Mencakup: stabilitas wire-format JSON, relay + error server
 Shell Tauri (Windows/macOS) yang meng-embed signaling server T3 +
 sesi sender WebRTC. UI memakai alur **TV tujuan → Tampilan → Suara → Mulai
 berbagi**, dengan QR pairing, bantuan, dan diagnostik di dialog sekunder.
-Extended dan audio-TV ditampilkan sebagai capability-gated sampai backend siap.
+Mode Extend murni wireless membuat layar virtual sementara di macOS dan
+mengirimkannya ke TV tanpa perangkat tambahan. Jalur ini memakai API macOS
+privat, jadi masih eksperimental dan capability-gated; pemeriksaan runtime
+memastikan kelas serta selector yang dibutuhkan tersedia, tetapi tidak menjamin
+kompatibilitas ABI atau perubahan macOS mendatang. Audio-TV juga mengikuti
+capability backend.
 
 ### Jalankan dev mode
 
@@ -340,13 +345,13 @@ cd sender-app && npm run tauri dev     # catat token di UI
 Konsol sender mencetak `[wdt] pipeline mulai: WxH@fps ssrc=… pt=…`.
 Overlay TV menampilkan `stats: fps … · kbps … · jb … ms · rtt … ms · lost … · frames …`.
 
-### Checklist A — Video dasar (⏳ menunggu konfirmasi visual)
+### Checklist A — Video dasar (gambar E2E terlihat; beberapa ukuran belum dicatat)
 | # | Langkah | Harapan | Hasil |
 |---|---|---|---|
 | A1 | Start Mirroring | status UI `offering → connecting → connected` | |
-| A2 | TV | layar laptop tampil, warna benar (bukan hijau/noise), mengikuti gerakan | |
+| A2 | TV | layar laptop tampil, warna benar (bukan hijau/noise), mengikuti gerakan | ✅ E2E terlihat di screenshot device; verifikasi ulang setelah tuning kualitas masih menunggu |
 | A3 | UI sender | baris `stats:` muncul (fps/frame/skipped/error) | |
-| A4 | Muat pertama | TV menampilkan gambar < 5 dtk setelah klik Start | |
+| A4 | Muat pertama | TV menampilkan gambar < 5 dtk setelah klik Start | ⏳ belum diukur |
 | A5 | Stop → Start lagi | video berhenti lalu kembali **tanpa restart app** | |
 
 ### Checklist B — Latency (< 300 ms)
@@ -387,8 +392,8 @@ Metode (dipilih): stopwatch manual + stats WebRTC.
 ### Checklist F — Fallback manual saat mDNS gagal
 | # | Langkah | Harapan | Hasil |
 |---|---|---|---|
-| F1 | **App-level**: abaikan daftar NSD, ketik `ip:port:token` di field manual lalu Connect | connect + streaming berhasil | |
-| F2 | **Network-level** (opsional): aktifkan *client isolation* / taruh TV di VLAN berbeda | NSD gagal → UI tetap bisa connect via input manual (unicast TCP) | |
+| F1 | **App-level**: abaikan daftar NSD, ketik `ip:port:token` di field manual lalu Connect | connect + streaming berhasil | ✅ berhasil |
+| F2 | **Network-level** (opsional): aktifkan *client isolation* / taruh TV di VLAN berbeda | NSD gagal → UI tetap bisa connect via input manual (unicast TCP) | Tidak dapat dipulihkan bila isolasi memblokir unicast juga |
 
 Catatan F2: client isolation sejati juga memblokir TCP unicast antar-device,
 sehingga fallback tidak bisa menolong (sesuai PLAN bagian 4) — gunakan F1
@@ -779,6 +784,24 @@ pilihan dipersist.
 
 Catatan: pemilih bahasa di sisi receiver mengikuti mekanisme locale Android
 (pengaturan sistem/aplikasi); belum ada tombol in-app terpisah.
+
+## Reliability review — 2026-12-13
+
+- macOS Extended: tambah validasi online/aktif/mirror sebelum capture, retry
+  enumerasi ScreenCaptureKit setelah virtual display dibuat, dan timeout frame
+  terbatas agar desktop statis tidak menghasilkan error capture palsu. Slot
+  frame sekarang terisolasi per stream; Extended dibatasi satu TV per sesi.
+- Rilis GitHub: workflow menghasilkan `SHA256SUMS`; prosedur verifikasi ada di
+  [`RELEASE.md`](../RELEASE.md). Ini memeriksa integritas unduhan, bukan identitas
+  penerbit; artefak masih unsigned/adhoc.
+- Jaringan: Receiver Android mengumpulkan FPS decode, bitrate, packet loss,
+  jitter buffer, dan RTT untuk overlay. Sender belum menerima metrik itu untuk
+  menyesuaikan encoder; encoder quality/cap masih tetap. Jangan menyebut jalur
+  ini adaptive bitrate end-to-end sampai feedback dan perubahan rate diuji.
+- Gerbang berikutnya untuk Extended adalah matriks macOS, sleep/wake, hot-plug,
+  mode change, dan siklus create/close. Minimum OS global tidak dinaikkan dan
+  Extended tetap eksperimental; SDK macOS 27 menandai `CGDisplayStream` obsolete,
+  sehingga API itu tidak dipasang sebagai fallback tanpa matriks kompatibilitas.
 
 ## Rilis (R9)
 

@@ -10,6 +10,7 @@
 //! masuk encoder H.264 di T2.
 
 use std::fmt;
+use std::time::Duration;
 
 /// Format pixel frame mentah. T1 hanya mendukung BGRA8.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,13 @@ pub trait ScreenCapturer: Sized {
 
     /// Capture 1 frame dari display utama sebagai pixel mentah BGRA8.
     fn capture_frame(&mut self) -> Result<Frame, CaptureError>;
+
+    /// Tunggu frame sampai timeout. Backend yang mendukung timeout dapat
+    /// mengembalikan `Ok(None)` jika belum ada frame baru; implementasi lama
+    /// tetap kompatibel dan memakai `capture_frame()`.
+    fn capture_frame_timeout(&mut self, _timeout: Duration) -> Result<Option<Frame>, CaptureError> {
+        self.capture_frame().map(Some)
+    }
 
     /// Ukuran display utama dalam piksel, (lebar, tinggi).
     fn display_size(&self) -> (u32, u32);
