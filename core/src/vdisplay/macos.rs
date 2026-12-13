@@ -6,15 +6,21 @@
 //! termasuk guard agar display fisik tetap menjadi main display.
 
 use block2::RcBlock;
+use core_graphics::display::{CGDisplay, CGDisplayIsInMirrorSet};
+use objc2::encode::{Encode, Encoding};
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
+use objc2::runtime::{AnyClass, AnyObject, Method, ProtocolObject, Sel};
 use objc2_core_foundation::CGSize;
 use objc2_core_graphics::{
     CGBeginDisplayConfiguration, CGCompleteDisplayConfiguration, CGConfigureDisplayOrigin,
-    CGConfigureOption, CGDisplayConfigRef, CGDisplayIsActive, CGError, CGMainDisplayID,
+    CGConfigureOption, CGDisplayConfigRef, CGError, CGGetOnlineDisplayList, CGMainDisplayID,
 };
 use objc2_foundation::{NSArray, NSNotificationCenter, NSOperationQueue, NSString};
+use std::ffi::{CStr, c_void};
+use std::os::raw::{c_char, c_int};
+use std::thread;
+use std::time::Duration;
 
 use super::VdCapability;
 
@@ -24,24 +30,278 @@ const DID_CHANGE_SCREEN_PARAMS: &str = "NSApplicationDidChangeScreenParameters";
 
 const VENDOR_ID: u32 = 0xeeee;
 
-/// Kelas privat yang harus ada agar fitur ini berfungsi.
-fn classes_present() -> Result<(), String> {
-    for name in [
-        c"CGVirtualDisplay",
-        c"CGVirtualDisplayDescriptor",
-        c"CGVirtualDisplaySettings",
-        c"CGVirtualDisplayMode",
-    ] {
-        if AnyClass::get(name).is_none() {
+const RTLD_LAZY: c_int = 0x1;
+const RTLD_LOCAL: c_int = 0x4;
+
+#[link(name = "System")]
+unsafe extern "C" {
+    fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> c_int;
+}
+
+/// Pastikan selector yang akan dipanggil tersedia sebelum `msg_send!`.
+/// Ini hanya memeriksa keberadaan nama metode, bukan ABI atau perilaku API privat.
+fn require_methods(
+    class_name: &CStr,
+    class_methods: &[&CStr],
+    instance_methods: &[&CStr],
+) -> Result<(), String> {
+    let class = AnyClass::get(class_name).ok_or_else(|| {
+        format!(
+            "macOS ini tidak menyediakan kelas virtual display {}",
+            class_name.to_string_lossy()
+        )
+    })?;
+
+    for selector in class_methods {
+        if class.class_method(Sel::register(selector)).is_none() {
             return Err(format!(
-                "macOS ini tidak menyediakan API virtual display ({name:?} tidak ditemukan)"
+                "API virtual display tidak lengkap: metode kelas {} pada {} tidak tersedia",
+                selector.to_string_lossy(),
+                class_name.to_string_lossy()
+            ));
+        }
+    }
+    for selector in instance_methods {
+        if class.instance_method(Sel::register(selector)).is_none() {
+            return Err(format!(
+                "API virtual display tidak lengkap: metode {} pada {} tidak tersedia",
+                selector.to_string_lossy(),
+                class_name.to_string_lossy()
             ));
         }
     }
     Ok(())
 }
 
-/// Probe capability (tanpa efek samping: hanya cek keberadaan kelas).
+fn require_argument_encoding(
+    method: &Method,
+    method_label: &str,
+    index: usize,
+    expected: &Encoding,
+) -> Result<(), String> {
+    let actual = method.argument_type(index).ok_or_else(|| {
+        format!("ABI API virtual display berubah: argumen {index} hilang pada {method_label}")
+    })?;
+    let actual = actual.to_string_lossy();
+    if !expected.equivalent_to_str(&actual) {
+        return Err(format!(
+            "ABI API virtual display berubah: argumen {index} pada {method_label} diharapkan {expected}, ditemukan {actual}"
+        ));
+    }
+    Ok(())
+}
+
+/// Cocokkan tipe return dan argumen, bukan hanya nama selector. Offset stack
+/// dari encoding diabaikan oleh `Encoding::equivalent_to_str`.
+fn require_method_signature(
+    class_name: &CStr,
+    selector: &CStr,
+    class_method: bool,
+    expected_return: &Encoding,
+    expected_arguments: &[&Encoding],
+) -> Result<(), String> {
+    let class = AnyClass::get(class_name).ok_or_else(|| {
+        format!(
+            "macOS ini tidak menyediakan kelas virtual display {}",
+            class_name.to_string_lossy()
+        )
+    })?;
+    let selector_handle = Sel::register(selector);
+    let label = format!(
+        "{}[{} {}]",
+        if class_method { "+" } else { "-" },
+        class_name.to_string_lossy(),
+        selector.to_string_lossy()
+    );
+    let method = if class_method {
+        class.class_method(selector_handle)
+    } else {
+        class.instance_method(selector_handle)
+    }
+    .ok_or_else(|| format!("API virtual display tidak lengkap: {label} tidak tersedia"))?;
+
+    let expected_count = expected_arguments.len() + 2; // self dan _cmd
+    if method.arguments_count() != expected_count {
+        return Err(format!(
+            "ABI API virtual display berubah: {label} menerima {} argumen, diharapkan {expected_count}",
+            method.arguments_count()
+        ));
+    }
+
+    let actual_return = method.return_type();
+    let actual_return = actual_return.to_string_lossy();
+    if !expected_return.equivalent_to_str(&actual_return) {
+        return Err(format!(
+            "ABI API virtual display berubah: return {label} diharapkan {expected_return}, ditemukan {actual_return}"
+        ));
+    }
+    require_argument_encoding(&method, &label, 0, &Encoding::Object)?;
+    require_argument_encoding(&method, &label, 1, &Encoding::Sel)?;
+    for (index, expected) in expected_arguments.iter().enumerate() {
+        require_argument_encoding(&method, &label, index + 2, expected)?;
+    }
+    Ok(())
+}
+
+/// Pastikan jalur internal yang dipakai CoreGraphics tidak akan berakhir pada
+/// assert di `applySettings:` atau destructor. Pemeriksaan ini tidak memanggil
+/// entry point dan tidak membuat display.
+fn require_core_display_entrypoints() -> Result<(), String> {
+    let handle = unsafe {
+        dlopen(
+            c"/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay".as_ptr(),
+            RTLD_LAZY | RTLD_LOCAL,
+        )
+    };
+    if handle.is_null() {
+        return Err("framework CoreDisplay tidak dapat dimuat".into());
+    }
+
+    let has_symbol = |name: &CStr| unsafe { !dlsym(handle, name.as_ptr()).is_null() };
+    let has_create =
+        has_symbol(c"CDVirtualDisplayCreate") || has_symbol(c"CDVirtualDisplayCreateWithOptions");
+    // applySettings: meng-assert kedua entry point ini secara terpisah.
+    let has_apply = has_symbol(c"CDVirtualDisplayApplySettings")
+        && has_symbol(c"CDVirtualDisplayApplySettingsDictionary");
+    let has_destroy = has_symbol(c"CDVirtualDisplayDestroy");
+    unsafe {
+        dlclose(handle);
+    }
+
+    if !has_create {
+        return Err(
+            "CoreDisplay tidak menyediakan entry point untuk membuat virtual display".into(),
+        );
+    }
+    if !has_apply {
+        return Err(
+            "CoreDisplay tidak menyediakan entry point applySettings yang diwajibkan".into(),
+        );
+    }
+    if !has_destroy {
+        return Err(
+            "CoreDisplay tidak menyediakan entry point untuk melepas virtual display".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Periksa kelas, selector, ABI encoding, dan entry point internal yang dipakai
+/// (tanpa membuat display).
+fn classes_present() -> Result<(), String> {
+    require_methods(
+        c"CGVirtualDisplayDescriptor",
+        &[c"new"],
+        &[
+            c"setName:",
+            c"setMaxPixelsWide:",
+            c"setMaxPixelsHigh:",
+            c"setSizeInMillimeters:",
+            c"setSerialNum:",
+            c"setProductID:",
+            c"setVendorID:",
+        ],
+    )?;
+    require_methods(
+        c"CGVirtualDisplay",
+        &[c"alloc"],
+        &[c"initWithDescriptor:", c"applySettings:", c"displayID"],
+    )?;
+    require_methods(
+        c"CGVirtualDisplayMode",
+        &[c"alloc"],
+        &[c"initWithWidth:height:refreshRate:"],
+    )?;
+    require_methods(
+        c"CGVirtualDisplaySettings",
+        &[c"new"],
+        &[c"setHiDPI:", c"setModes:"],
+    )?;
+
+    let object = Encoding::Object;
+    let void = Encoding::Void;
+    let uint = <u32 as Encode>::ENCODING;
+    let double = <f64 as Encode>::ENCODING;
+    let boolean = Encoding::Bool;
+    let size = <CGSize as Encode>::ENCODING;
+    require_method_signature(c"CGVirtualDisplayDescriptor", c"new", true, &object, &[])?;
+    require_method_signature(
+        c"CGVirtualDisplayDescriptor",
+        c"setName:",
+        false,
+        &void,
+        &[&object],
+    )?;
+    for selector in [
+        c"setMaxPixelsWide:",
+        c"setMaxPixelsHigh:",
+        c"setSerialNum:",
+        c"setProductID:",
+        c"setVendorID:",
+    ] {
+        require_method_signature(
+            c"CGVirtualDisplayDescriptor",
+            selector,
+            false,
+            &void,
+            &[&uint],
+        )?;
+    }
+    require_method_signature(
+        c"CGVirtualDisplayDescriptor",
+        c"setSizeInMillimeters:",
+        false,
+        &void,
+        &[&size],
+    )?;
+    require_method_signature(c"CGVirtualDisplay", c"alloc", true, &object, &[])?;
+    require_method_signature(
+        c"CGVirtualDisplay",
+        c"initWithDescriptor:",
+        false,
+        &object,
+        &[&object],
+    )?;
+    require_method_signature(
+        c"CGVirtualDisplay",
+        c"applySettings:",
+        false,
+        &boolean,
+        &[&object],
+    )?;
+    require_method_signature(c"CGVirtualDisplay", c"displayID", false, &uint, &[])?;
+    require_method_signature(c"CGVirtualDisplayMode", c"alloc", true, &object, &[])?;
+    require_method_signature(
+        c"CGVirtualDisplayMode",
+        c"initWithWidth:height:refreshRate:",
+        false,
+        &object,
+        &[&uint, &uint, &double],
+    )?;
+    require_method_signature(c"CGVirtualDisplaySettings", c"new", true, &object, &[])?;
+    require_method_signature(
+        c"CGVirtualDisplaySettings",
+        c"setHiDPI:",
+        false,
+        &void,
+        &[&uint],
+    )?;
+    require_method_signature(
+        c"CGVirtualDisplaySettings",
+        c"setModes:",
+        false,
+        &void,
+        &[&object],
+    )?;
+
+    require_core_display_entrypoints()?;
+    Ok(())
+}
+
+/// Probe capability without creating a display. A positive result validates
+/// this runtime's observed ABI and dependencies, not behavior on later macOS.
 pub fn capability() -> VdCapability {
     match classes_present() {
         Ok(()) => VdCapability {
@@ -89,7 +349,11 @@ impl VirtualDisplay {
                 height: height as f64 * ratio,
             };
             let _: () = msg_send![&*descriptor, setSizeInMillimeters: size];
-            let (serial, product) = djb2_identity("WDT Extended");
+            // macOS mengingat mode berdasarkan identitas monitor. Pakai
+            // identitas stabil per mode agar preset ukuran lama tidak
+            // dipulihkan saat sesi berikutnya meminta resolusi berbeda.
+            let identity = format!("WDT Extended {width}x{height}@{refresh_hz}");
+            let (serial, product) = djb2_identity(&identity);
             let _: () = msg_send![&*descriptor, setSerialNum: serial];
             let _: () = msg_send![&*descriptor, setProductID: product];
             let _: () = msg_send![&*descriptor, setVendorID: VENDOR_ID];
@@ -121,8 +385,8 @@ impl VirtualDisplay {
                 return Err("applySettings mengembalikan false".into());
             }
             let id: u32 = msg_send![&*display, displayID];
-            if id == 0 || !CGDisplayIsActive(id) {
-                return Err(format!("displayID tidak aktif ({id})"));
+            if id == 0 {
+                return Err("CoreDisplay mengembalikan displayID 0".into());
             }
 
             let mut vd = Self {
@@ -135,6 +399,12 @@ impl VirtualDisplay {
             };
             // Guard: jangan biarkan display virtual merebut slot main display.
             vd.restore_main_if_hijacked();
+            if let Err(reason) = vd.validate_display_state() {
+                return match vd.close() {
+                    Ok(()) => Err(reason),
+                    Err(cleanup) => Err(format!("{reason}; cleanup: {cleanup}")),
+                };
+            }
             vd.register_observer();
             Ok(vd)
         }
@@ -148,6 +418,89 @@ impl VirtualDisplay {
     /// ID sumber capture WDT (`capturer_for_display`).
     pub fn capture_id(&self) -> String {
         format!("cg:{}", self.id)
+    }
+
+    /// Lepas display lalu tunggu sampai CoreGraphics tidak lagi melaporkannya
+    /// aktif. Penghapusan oleh macOS asynchronous; timeout tetap bisa terjadi
+    /// bila WindowServer menahan display (misalnya setelah mode diubah).
+    pub fn close(self) -> Result<(), String> {
+        let id = self.id;
+        drop(self);
+
+        for _ in 0..40 {
+            if !active_display_ids()?.contains(&id) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        if active_display_ids()?.contains(&id) {
+            Err(format!(
+                "macOS masih melaporkan layar virtual {id} aktif setelah 2 detik. Bila layar tetap terlihat, tutup aplikasi WDT agar macOS membersihkannya."
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Pastikan ID dikenali dan aktif sebelum capture, lalu cek nilai mirror
+    /// mentah (`boolean_t`) agar sentinel -1 untuk ID tidak dikenal tidak
+    /// tersamarkan menjadi `true` oleh binding Rust bertipe `bool`.
+    fn validate_display_state(&self) -> Result<(), String> {
+        const RETRIES: usize = 20;
+        const RETRY_DELAY: Duration = Duration::from_millis(100);
+        let mut last_state = String::new();
+
+        for attempt in 0..RETRIES {
+            let online = match online_display_ids() {
+                Ok(ids) => ids,
+                Err(error) => {
+                    last_state = error;
+                    if attempt + 1 < RETRIES {
+                        thread::sleep(RETRY_DELAY);
+                    }
+                    continue;
+                }
+            };
+            if !online.contains(&self.id) {
+                last_state = format!("ID tidak ada di daftar online CoreGraphics: {online:?}");
+            } else {
+                match active_display_ids() {
+                    Ok(active) if active.contains(&self.id) => {
+                        let mirror_state = unsafe { CGDisplayIsInMirrorSet(self.id) };
+                        match mirror_state {
+                            0 => return Ok(()),
+                            1 => {
+                                return Err(format!(
+                                    "virtual display {} masuk mirror set",
+                                    self.id
+                                ));
+                            }
+                            other => {
+                                last_state = format!(
+                                    "status mirror tidak dikenal ({other}); ID online: {online:?}, aktif: {active:?}"
+                                );
+                            }
+                        }
+                    }
+                    Ok(active) => {
+                        last_state = format!(
+                            "ID online tetapi belum aktif/drawable; online: {online:?}, aktif: {active:?}"
+                        );
+                    }
+                    Err(error) => last_state = error,
+                }
+            }
+
+            if attempt + 1 < RETRIES {
+                thread::sleep(RETRY_DELAY);
+            }
+        }
+
+        Err(format!(
+            "virtual display {} belum mencapai state online, aktif, dan tidak mirrored setelah 2 detik: {last_state}",
+            self.id
+        ))
     }
 
     /// Bila display virtual menjadi main display, kembalikan ke fisik semula.
@@ -184,6 +537,31 @@ impl VirtualDisplay {
             self.observer = Some(token);
         }
     }
+}
+
+fn active_display_ids() -> Result<Vec<u32>, String> {
+    CGDisplay::active_displays()
+        .map(|ids| ids.into_iter().map(|id| id as u32).collect())
+        .map_err(|error| format!("gagal membaca daftar display aktif: {error}"))
+}
+
+fn online_display_ids() -> Result<Vec<u32>, String> {
+    let mut count = 0u32;
+    let status = unsafe { CGGetOnlineDisplayList(0, std::ptr::null_mut(), &mut count) };
+    if status != CGError::Success {
+        return Err(format!("gagal membaca jumlah display online: {status:?}"));
+    }
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut ids = vec![0u32; count as usize];
+    let status = unsafe { CGGetOnlineDisplayList(count, ids.as_mut_ptr(), &mut count) };
+    if status != CGError::Success {
+        return Err(format!("gagal membaca daftar display online: {status:?}"));
+    }
+    ids.truncate((count as usize).min(ids.len()));
+    Ok(ids)
 }
 
 impl Drop for VirtualDisplay {

@@ -4,6 +4,7 @@
 //! handshake agar perilaku teruji identik. Berjalan sebagai background
 //! task; API berupa command channel masuk dan event channel keluar.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,8 @@ use tokio::sync::watch;
 
 use super::peer::{PeerEvent, SenderPeer};
 use super::protocol::{
-    AudioRoute, AudioSessionConfig, ClientMsg, PROTO_VERSION, ReceiverCaps, Role, ServerMsg,
+    AudioRoute, AudioSessionConfig, ClientMsg, PROTO_VERSION, ReceiverCaps, RemoteKey, Role,
+    ServerMsg,
 };
 use crate::audio as audio_mod;
 use crate::audio::pipeline::{self as audio_pipeline, AudioPipelineStats};
@@ -126,16 +128,21 @@ impl Default for VideoSettings {
 /// Perintah ke sesi sender.
 #[derive(Debug)]
 pub enum SessionCmd {
-    /// Buat offer dan kirim ke receiver aktif. `target` memilih display fisik
-    /// atau virtual; `audio_route` menentukan pengiriman sample audio;
-    /// `video` mengatur resolusi/fps/kualitas pipeline.
+    /// Buat offer dan kirim ke setiap receiver terpilih. `target` memilih
+    /// display fisik atau virtual; `audio_route` menentukan audio; `video`
+    /// mengatur resolusi/fps/kualitas pipeline.
     StartOffer {
+        /// Receiver IDs returned by receiverJoined. Offers are created for
+        /// each selected TV on the same signaling connection.
+        receiver_ids: Vec<String>,
         target: CaptureTarget,
         audio_route: AudioRoute,
         video: VideoSettings,
     },
     /// Ubah tujuan suara saat sesi aktif (live switching, tanpa renegosiasi).
     SetAudioRoute(AudioRoute),
+    /// Opt-in global untuk meneruskan tombol remote TV ke host.
+    SetRemoteInputEnabled(bool),
     /// Kirim teks via DataChannel `ctrl`.
     SendCtrl(String),
     /// Berhenti mirror (pipeline + peer direset, kirim bye) tetapi **sesi WS
@@ -157,12 +164,14 @@ pub enum SessionEvent {
         /// Kemampuan receiver (None = receiver lama tanpa audio).
         caps: Option<super::protocol::ReceiverCaps>,
     },
+    /// Satu receiver terputus tanpa mengakhiri sesi TV lain.
+    ReceiverDisconnected { device_id: String, reason: String },
     /// Offer terkirim ke receiver.
-    OfferSent,
+    OfferSent { device_id: String },
     /// Answer diterima dari receiver.
-    AnswerReceived,
+    AnswerReceived { device_id: String },
     /// PeerConnection Connected.
-    PeerConnected,
+    PeerConnected { device_id: String },
     /// DataChannel `ctrl` terbuka.
     CtrlOpen,
     /// Pesan teks masuk dari receiver.
@@ -171,9 +180,18 @@ pub enum SessionEvent {
     Ended { reason: String },
     /// Receiver lawan disconnect (sesi tetap hidup menunggu receiver baru).
     ReceiverLeft { reason: String },
+    /// Status opt-in remote input yang diterima server.
+    RemoteInputState { enabled: bool },
+    /// Tombol dari receiver yang sedang streaming.
+    RemoteInput {
+        device_id: String,
+        key: RemoteKey,
+        pressed: bool,
+    },
     /// Pipeline mulai: resolusi/fps + PT/SSRC ternegosiasi (untuk diagnosa
     /// interop — PT harus sama dengan yang diiklankan di SDP).
     PipelineStarted {
+        device_id: String,
         width: u32,
         height: u32,
         fps: u32,
@@ -181,14 +199,23 @@ pub enum SessionEvent {
         payload_type: u8,
     },
     /// Statistik pipeline (~tiap 2 dtk) untuk UI/logging.
-    PipelineStats(PipelineStats),
+    PipelineStats {
+        device_id: String,
+        stats: PipelineStats,
+    },
     /// Statistik pipeline audio (~tiap 2 dtk).
-    AudioStats(AudioPipelineStats),
+    AudioStats {
+        device_id: String,
+        stats: AudioPipelineStats,
+    },
     /// Route audio aktif berubah (dikonfirmasi ke UI) — live switching.
     AudioRouteChanged { route: AudioRoute },
     /// Audio bermasalah (non-fatal; video tetap jalan). Mis. izin dicabut,
     /// device berubah, atau receiver tidak mendukung audio.
-    AudioDegraded { message: String },
+    AudioDegraded {
+        device_id: Option<String>,
+        message: String,
+    },
     /// Mirroring berhenti (perintah StopMirroring) — sesi WS masih hidup.
     MirroringStopped,
     /// Error fatal sesi.
@@ -281,6 +308,17 @@ async fn send_msg(sink: &mut WsSink, msg: &ClientMsg) -> Result<(), SessionError
     .map_err(|e| SessionError(format!("kirim WS gagal: {e}")))
 }
 
+struct ActiveReceiver {
+    peer: SenderPeer,
+    pipeline: Option<PipelineHandle>,
+    audio: Option<AudioPipelineHandle>,
+    target: CaptureTarget,
+    video: VideoSettings,
+    audio_route: AudioRoute,
+    caps: Option<ReceiverCaps>,
+    connected: bool,
+}
+
 async fn drive(
     mut sink: WsSink,
     mut stream: futures_util::stream::SplitStream<WsStream>,
@@ -289,155 +327,178 @@ async fn drive(
     mode: SenderMode,
     h264: H264Tuning,
 ) {
-    let mut peer: Option<SenderPeer> = None;
-    let mut pipeline: Option<PipelineHandle> = None;
-    let mut audio: Option<AudioPipelineHandle> = None;
-    let mut selected_target: Option<CaptureTarget> = None;
-    let mut video_settings = VideoSettings::default();
-    let mut audio_route: AudioRoute = AudioRoute::Laptop;
-    // Kemampuan receiver aktif (None = receiver lama / belum terhubung).
-    let mut receiver_caps: Option<ReceiverCaps> = None;
-    // Tick pompa agar event peer (ICE trickle) diteruskan segera walau
-    // tidak ada aktivitas WS/command.
+    let mut peers: HashMap<String, ActiveReceiver> = HashMap::new();
+    let mut receiver_caps: HashMap<String, Option<ReceiverCaps>> = HashMap::new();
+    let mut remote_input_enabled = false;
+    // A key is posted down while at least one streaming TV holds it. This
+    // prevents one TV's key-up from releasing a key another TV still holds.
+    let mut held_keys: HashMap<RemoteKey, HashSet<String>> = HashMap::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
 
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                match drain_peer(&mut sink, peer.as_mut(), &events).await {
-                    Ok(true) if pipeline.is_none() => {
-                        // Peer baru connected → mulai pipeline capture/encode.
-                        match maybe_start_pipeline(
-                            &mut pipeline,
-                            peer.as_ref(),
-                            selected_target.as_ref(),
-                            video_settings,
-                            &events,
-                            h264,
-                        ).await {
-                            Ok(()) => {}
-                            Err(e) => {
+                let ids: Vec<String> = peers.keys().cloned().collect();
+                let mut ws_failed = false;
+                for id in ids {
+                    let Some(active) = peers.get_mut(&id) else { continue };
+                    match drain_peer(&mut sink, &id, Some(&mut active.peer), &events).await {
+                        Ok(connected) if connected && !active.connected => {
+                            active.connected = true;
+                            if let Err(e) = maybe_start_pipeline(
+                                &id,
+                                &mut active.pipeline,
+                                Some(&active.peer),
+                                Some(&active.target),
+                                active.video,
+                                &events,
+                                h264,
+                            ).await {
                                 let _ = events.send(SessionEvent::Error(format!("pipeline: {e}")));
                             }
+                            start_audio_if_supported(
+                                &id,
+                                &mut active.audio,
+                                Some(&active.peer),
+                                active.audio_route,
+                                &events,
+                            ).await;
                         }
-                        start_audio_if_supported(&mut audio, peer.as_ref(), audio_route, &events).await;
+                        Ok(_) => {}
+                        Err(()) => { ws_failed = true; break; }
                     }
-                    Ok(_) => {}
-                    Err(()) => break,
                 }
+                if ws_failed { break; }
             }
             cmd = cmds.recv() => {
                 match cmd {
-                    Some(SessionCmd::StartOffer { target, audio_route: route, video }) => {
-                        if peer.is_some() {
+                    Some(SessionCmd::StartOffer { receiver_ids, target, audio_route, video }) => {
+                        if !peers.is_empty() {
                             let _ = events.send(SessionEvent::Error("offer sudah berjalan".into()));
                             continue;
                         }
-                        audio_route = route;
-                        // Bila route minta audio ke TV tetapi receiver tidak
-                        // mendukung, beri tahu UI secara jujur (video tetap).
-                        if route.sends_to_tv() && receiver_caps.map(|c| c.audio) != Some(true) {
-                            let _ = events.send(SessionEvent::AudioDegraded {
-                                message: "TV ini belum mendukung audio. Video tetap dikirim."
-                                    .to_string(),
-                            });
-                            audio_route = AudioRoute::Laptop;
+                        let mut ids = Vec::new();
+                        for id in receiver_ids {
+                            if !id.trim().is_empty() && !ids.contains(&id) { ids.push(id); }
                         }
-                        let p = match match mode {
-                            SenderMode::VideoOnly => {
-                                // Receiver mendukung audio → negosiasikan m=audio
-                                // sejak awal (pre-negotiated) agar live switch TV↔
-                                // Laptop tidak perlu renegosiasi.
-                                if receiver_caps.map(|c| c.audio) == Some(true) {
-                                    SenderPeer::av_with_profile(h264.profile).await
-                                } else {
-                                    SenderPeer::video_only_with_profile(h264.profile).await
-                                }
-                            }
-                            SenderMode::WithCtrl => {
-                                SenderPeer::with_ctrl_profile(h264.profile).await
-                            }
-                        } {
-                            Ok(p) => p,
-                            Err(e) => {
-                                let _ = events.send(SessionEvent::Error(format!("buat peer: {e}")));
-                                continue;
-                            }
-                        };
-                        let offer = match p.create_offer().await {
-                            Ok(s) => s,
-                            Err(e) => {
-                                let _ = events.send(SessionEvent::Error(format!("buat offer: {e}")));
-                                continue;
-                            }
-                        };
-                        if send_msg(&mut sink, &ClientMsg::Offer { sdp: offer }).await.is_err() {
-                            let _ = events.send(SessionEvent::Ended { reason: "ws-putus".into() });
-                            break;
-                        }
-                        let _ = events.send(SessionEvent::OfferSent);
-                        // Beri tahu receiver konfigurasi audio awal (sebelum
-                        // answer) agar ia tidak mengambil audio focus bila
-                        // route belum aktif.
-                        let _ = send_msg(
-                            &mut sink,
-                            &ClientMsg::SessionConfig {
-                                audio: AudioSessionConfig::for_route(audio_route),
-                            },
-                        ).await;
-                        selected_target = Some(target);
-                        video_settings = video;
-                        peer = Some(p);
-                    }
-                    Some(SessionCmd::SetAudioRoute(route)) => {
-                        let allowed = !route.sends_to_tv()
-                            || receiver_caps.map(|c| c.audio) == Some(true);
-                        if !allowed {
-                            let _ = events.send(SessionEvent::AudioDegraded {
-                                message: "TV ini belum mendukung audio.".to_string(),
-                            });
+                        if ids.is_empty() {
+                            let _ = events.send(SessionEvent::Error("pilih setidaknya satu TV".into()));
                             continue;
                         }
-                        audio_route = route;
-                        // Kirim konfigurasi baru ke receiver + ubah pipeline
-                        // audio yang sudah berjalan (tanpa menyentuh video).
-                        if peer.is_some() {
-                            let _ = send_msg(
-                                &mut sink,
-                                &ClientMsg::SessionConfig {
-                                    audio: AudioSessionConfig::for_route(route),
-                                },
-                            ).await;
+                        let mut pending = Vec::new();
+                        let mut failed = false;
+                        for id in ids {
+                            let caps = receiver_caps.get(&id).copied().flatten();
+                            let effective_route = if audio_route.sends_to_tv() && caps.map(|c| c.audio) != Some(true) {
+                                let _ = events.send(SessionEvent::AudioDegraded {
+                                    device_id: Some(id.clone()),
+                                    message: "TV ini belum mendukung audio. Video tetap dikirim.".to_string(),
+                                });
+                                AudioRoute::Laptop
+                            } else { audio_route };
+                            let peer = match match mode {
+                                SenderMode::VideoOnly if caps.map(|c| c.audio) == Some(true) => SenderPeer::av_with_profile(h264.profile).await,
+                                SenderMode::VideoOnly => SenderPeer::video_only_with_profile(h264.profile).await,
+                                SenderMode::WithCtrl => SenderPeer::with_ctrl_profile(h264.profile).await,
+                            } {
+                                Ok(peer) => peer,
+                                Err(e) => {
+                                    let _ = events.send(SessionEvent::Error(format!("buat peer {id}: {e}")));
+                                    failed = true;
+                                    break;
+                                }
+                            };
+                            let offer = match peer.create_offer().await {
+                                Ok(offer) => offer,
+                                Err(e) => {
+                                    let _ = events.send(SessionEvent::Error(format!("buat offer {id}: {e}")));
+                                    failed = true;
+                                    break;
+                                }
+                            };
+                            pending.push((id, peer, offer, caps, effective_route));
                         }
-                        let _ = events.send(SessionEvent::AudioRouteChanged { route });
-                        start_audio_if_supported(&mut audio, peer.as_ref(), route, &events).await;
-                        if let Some(a) = &audio {
-                            let _ = a.active.send(route.sends_to_tv());
+                        if failed { continue; }
+                        for (id, peer, offer, caps, route) in pending {
+                            peers.insert(id.clone(), ActiveReceiver {
+                                peer,
+                                pipeline: None,
+                                audio: None,
+                                target: target.clone(),
+                                video,
+                                audio_route: route,
+                                caps,
+                                connected: false,
+                            });
+                            if send_msg(&mut sink, &ClientMsg::Offer { receiver_id: Some(id.clone()), sdp: offer }).await.is_err() {
+                                let _ = events.send(SessionEvent::Ended { reason: "ws-putus".into() });
+                                return;
+                            }
+                            let _ = events.send(SessionEvent::OfferSent { device_id: id.clone() });
+                            let _ = send_msg(&mut sink, &ClientMsg::SessionConfig {
+                                receiver_id: Some(id),
+                                audio: AudioSessionConfig::for_route(route),
+                            }).await;
                         }
                     }
+                    Some(SessionCmd::SetAudioRoute(route)) => {
+                        for (id, active) in &mut peers {
+                            if route.sends_to_tv() && active.caps.map(|c| c.audio) != Some(true) {
+                                active.audio_route = AudioRoute::Laptop;
+                                let _ = events.send(SessionEvent::AudioDegraded {
+                                    device_id: Some(id.clone()),
+                                    message: "TV ini belum mendukung audio.".to_string(),
+                                });
+                                continue;
+                            }
+                            active.audio_route = route;
+                            let _ = send_msg(&mut sink, &ClientMsg::SessionConfig {
+                                receiver_id: Some(id.clone()),
+                                audio: AudioSessionConfig::for_route(route),
+                            }).await;
+                            start_audio_if_supported(id, &mut active.audio, Some(&active.peer), route, &events).await;
+                            if let Some(audio) = &active.audio { let _ = audio.active.send(route.sends_to_tv()); }
+                        }
+                        let _ = events.send(SessionEvent::AudioRouteChanged { route });
+                    }
+                    Some(SessionCmd::SetRemoteInputEnabled(enabled)) => {
+                        remote_input_enabled = enabled;
+                        let _ = send_msg(&mut sink, &ClientMsg::SetRemoteInputEnabled { enabled }).await;
+                        if !enabled { release_all_keys(&mut held_keys); }
+                        let _ = events.send(SessionEvent::RemoteInputState { enabled });
+                    }
                     Some(SessionCmd::SendCtrl(text)) => {
-                        if let Some(p) = peer.as_ref()
-                            && p.send_ctrl(&text).await.is_err()
+                        if let Some(active) = peers.values().next()
+                            && active.peer.send_ctrl(&text).await.is_err()
                         {
                             let _ = events.send(SessionEvent::Error("kirim ctrl gagal".into()));
                         }
                     }
                     Some(SessionCmd::StopMirroring) => {
-                        // Hentikan streaming + reset peer. Sesi WS & slot receiver
-                        // TETAP hidup: receiver hanya re-arm (lihat reason
-                        // "mirror-stop" di SIGNALING_PROTOCOL.md) sehingga Start
-                        // berikutnya tidak perlu Connect ulang di TV.
-                        stop_pipeline(&mut pipeline).await;
-                        stop_audio_pipeline(&mut audio).await;
-                        let _ = send_msg(&mut sink, &ClientMsg::Bye { reason: Some("mirror-stop".into()) }).await;
-                        peer = None;
-                        selected_target = None;
+                        let ids: Vec<String> = peers.keys().cloned().collect();
+                        for (id, mut active) in peers.drain() {
+                            stop_pipeline(&mut active.pipeline).await;
+                            stop_audio_pipeline(&mut active.audio).await;
+                            let _ = send_msg(&mut sink, &ClientMsg::Bye {
+                                receiver_id: Some(id), reason: Some("mirror-stop".into()),
+                            }).await;
+                        }
+                        for id in ids { release_receiver_keys(&id, &mut held_keys); }
                         let _ = events.send(SessionEvent::MirroringStopped);
                     }
                     Some(SessionCmd::Shutdown) | None => {
-                        stop_pipeline(&mut pipeline).await;
-                        stop_audio_pipeline(&mut audio).await;
-                        let _ = send_msg(&mut sink, &ClientMsg::Bye { reason: Some("user-stop".into()) }).await;
+                        let ids: Vec<String> = peers.keys().cloned().collect();
+                        for (id, mut active) in peers.drain() {
+                            stop_pipeline(&mut active.pipeline).await;
+                            stop_audio_pipeline(&mut active.audio).await;
+                            let _ = send_msg(&mut sink, &ClientMsg::Bye {
+                                receiver_id: Some(id), reason: Some("user-stop".into()),
+                            }).await;
+                        }
+                        for id in ids { release_receiver_keys(&id, &mut held_keys); }
+                        if remote_input_enabled {
+                            let _ = send_msg(&mut sink, &ClientMsg::SetRemoteInputEnabled { enabled: false }).await;
+                        }
                         let _ = events.send(SessionEvent::Ended { reason: "user-stop".into() });
                         break;
                     }
@@ -452,54 +513,84 @@ async fn drive(
                         };
                         match parsed {
                             ServerMsg::ReceiverJoined { device_id, device_name, caps } => {
-                                receiver_caps = caps;
-                                let _ = events.send(SessionEvent::ReceiverJoined {
-                                    device_id,
-                                    device_name,
-                                    caps,
-                                });
+                                if let Some(id) = device_id.as_ref() { receiver_caps.insert(id.clone(), caps); }
+                                let _ = events.send(SessionEvent::ReceiverJoined { device_id, device_name, caps });
                             }
-                            ServerMsg::Answer { sdp } => {
-                                if let Some(p) = peer.as_ref() {
-                                    match p.set_answer(&sdp).await {
-                                        Ok(()) => { let _ = events.send(SessionEvent::AnswerReceived); }
+                            ServerMsg::ReceiverLeft { device_id, reason } => {
+                                receiver_caps.remove(&device_id);
+                                if let Some(mut active) = peers.remove(&device_id) {
+                                    stop_pipeline(&mut active.pipeline).await;
+                                    stop_audio_pipeline(&mut active.audio).await;
+                                }
+                                release_receiver_keys(&device_id, &mut held_keys);
+                                let _ = events.send(SessionEvent::ReceiverDisconnected { device_id, reason });
+                            }
+                            ServerMsg::Answer { receiver_id, sdp } => {
+                                if let Some(id) = resolve_active_id(&peers, receiver_id.as_deref())
+                                    && let Some(active) = peers.get(&id)
+                                {
+                                    match active.peer.set_answer(&sdp).await {
+                                        Ok(()) => { let _ = events.send(SessionEvent::AnswerReceived { device_id: id }); }
                                         Err(e) => { let _ = events.send(SessionEvent::Error(format!("set answer: {e}"))); }
                                     }
                                 }
                             }
-                            ServerMsg::Ice { candidate } => {
-                                if let Some(p) = peer.as_ref()
-                                    && p.add_ice(&candidate).await.is_err()
+                            ServerMsg::Ice { receiver_id, candidate } => {
+                                if let Some(id) = resolve_active_id(&peers, receiver_id.as_deref())
+                                    && let Some(active) = peers.get(&id)
+                                    && active.peer.add_ice(&candidate).await.is_err()
                                 {
-                                    let _ = events.send(SessionEvent::Error("add ice gagal".into()));
+                                    let _ = events.send(SessionEvent::Error(format!("add ice gagal: {id}")));
                                 }
                             }
-                            ServerMsg::Bye { reason } => {
-                                // Receiver pergi — hentikan streaming, sesi tetap
-                                // hidup; peer lama dibuang agar StartOffer
-                                // berikutnya fresh.
-                                stop_pipeline(&mut pipeline).await;
-                                stop_audio_pipeline(&mut audio).await;
-                                peer = None;
-                                selected_target = None;
-                                receiver_caps = None;
-                                let _ = events.send(SessionEvent::ReceiverLeft { reason });
+                            ServerMsg::Bye { receiver_id, reason: _ } => {
+                                if let Some(id) = resolve_active_id(&peers, receiver_id.as_deref()) {
+                                    if let Some(mut active) = peers.remove(&id) {
+                                        stop_pipeline(&mut active.pipeline).await;
+                                        stop_audio_pipeline(&mut active.audio).await;
+                                    }
+                                    release_receiver_keys(&id, &mut held_keys);
+                                }
+                            }
+                            ServerMsg::RemoteInputState { enabled } => {
+                                remote_input_enabled = enabled;
+                                if !enabled { release_all_keys(&mut held_keys); }
+                                let _ = events.send(SessionEvent::RemoteInputState { enabled });
+                            }
+                            ServerMsg::RemoteInput { receiver_id, key, pressed } => {
+                                if remote_input_enabled && peers.contains_key(&receiver_id) {
+                                    let mut post_state = None;
+                                    let owner_changed = if pressed {
+                                        let owners = held_keys.entry(key).or_default();
+                                        let was_empty = owners.is_empty();
+                                        let inserted = owners.insert(receiver_id.clone());
+                                        if inserted && was_empty { post_state = Some(true); }
+                                        inserted
+                                    } else if let Some(owners) = held_keys.get_mut(&key) {
+                                        let removed = owners.remove(&receiver_id);
+                                        if removed && owners.is_empty() {
+                                            held_keys.remove(&key);
+                                            post_state = Some(false);
+                                        }
+                                        removed
+                                    } else { false };
+                                    if owner_changed {
+                                        if let Some(pressed) = post_state
+                                            && let Err(error) = crate::remote_input::post_key(key, pressed)
+                                        {
+                                            let _ = events.send(SessionEvent::Error(format!("remote input: {error}")));
+                                        }
+                                        let _ = events.send(SessionEvent::RemoteInput { device_id: receiver_id, key, pressed });
+                                    }
+                                }
                             }
                             ServerMsg::Error { code, message } => {
                                 if is_fatal_error(&code) {
                                     let _ = events.send(SessionEvent::Error(format!("{code:?}: {message}")));
                                     break;
                                 }
-                                // Recoverable (mis. "receiver belum terhubung" saat
-                                // Start terlalu cepat): sesi tetap hidup agar bisa
-                                // diulang. Sebelumnya `break` di sini yang membuat
-                                // Stop→Start gagal permanen ("sesi sender mati").
-                                stop_pipeline(&mut pipeline).await;
-                                stop_audio_pipeline(&mut audio).await;
-                                peer = None;
-                                selected_target = None;
                                 tracing::warn!("error server recoverable: {code:?}: {message}");
-                                let _ = events.send(SessionEvent::MirroringStopped);
+                                let _ = events.send(SessionEvent::Error(format!("{code:?}: {message}")));
                             }
                             _ => {}
                         }
@@ -512,35 +603,45 @@ async fn drive(
                 }
             }
         }
-
-        // Pompa event peer (non-blocking) bila peer sudah ada.
-        match drain_peer(&mut sink, peer.as_mut(), &events).await {
-            Ok(true) if pipeline.is_none() => {
-                match maybe_start_pipeline(
-                    &mut pipeline,
-                    peer.as_ref(),
-                    selected_target.as_ref(),
-                    video_settings,
-                    &events,
-                    h264,
-                )
-                .await
-                {
-                    Ok(()) => {}
-                    Err(e) => {
-                        let _ = events.send(SessionEvent::Error(format!("pipeline: {e}")));
-                    }
-                }
-                start_audio_if_supported(&mut audio, peer.as_ref(), audio_route, &events).await;
-            }
-            Ok(_) => {}
-            Err(()) => break,
-        }
     }
 
-    // Pastikan task pipeline tidak tertinggal saat sesi berakhir.
-    stop_pipeline(&mut pipeline).await;
-    stop_audio_pipeline(&mut audio).await;
+    for (id, mut active) in peers.drain() {
+        stop_pipeline(&mut active.pipeline).await;
+        stop_audio_pipeline(&mut active.audio).await;
+        release_receiver_keys(&id, &mut held_keys);
+    }
+}
+
+fn resolve_active_id(
+    peers: &HashMap<String, ActiveReceiver>,
+    requested: Option<&str>,
+) -> Option<String> {
+    match requested {
+        Some(id) if peers.contains_key(id) => Some(id.to_owned()),
+        Some(_) => None,
+        None if peers.len() == 1 => peers.keys().next().cloned(),
+        None => None,
+    }
+}
+
+fn release_receiver_keys(id: &str, held: &mut HashMap<RemoteKey, HashSet<String>>) {
+    let mut released = Vec::new();
+    for (key, owners) in held.iter_mut() {
+        if owners.remove(id) && owners.is_empty() {
+            released.push(*key);
+        }
+    }
+    for key in released {
+        held.remove(&key);
+        let _ = crate::remote_input::post_key(key, false);
+    }
+}
+
+fn release_all_keys(held: &mut HashMap<RemoteKey, HashSet<String>>) {
+    for key in held.keys() {
+        let _ = crate::remote_input::post_key(*key, false);
+    }
+    held.clear();
 }
 
 /// Handle pipeline audio yang sedang berjalan (thread dedikasi).
@@ -553,6 +654,7 @@ struct AudioPipelineHandle {
 
 /// Mulai pipeline audio bila peer punya audio track (receiver R4).
 async fn start_audio_if_supported(
+    device_id: &str,
     audio: &mut Option<AudioPipelineHandle>,
     peer: Option<&SenderPeer>,
     route: AudioRoute,
@@ -567,14 +669,16 @@ async fn start_audio_if_supported(
     };
     let Some((ssrc, payload_type)) = peer.audio_send_params().await else {
         let _ = events.send(SessionEvent::AudioDegraded {
+            device_id: Some(device_id.to_string()),
             message: "Audio belum ternegosiasi dengan TV.".to_string(),
         });
         return;
     };
-    match start_audio_pipeline(track, ssrc, payload_type, route, events) {
+    match start_audio_pipeline(device_id, track, ssrc, payload_type, route, events) {
         Ok(handle) => *audio = Some(handle),
         Err(e) => {
             let _ = events.send(SessionEvent::AudioDegraded {
+                device_id: Some(device_id.to_string()),
                 message: format!("Pipeline audio gagal dimulai: {e}"),
             });
         }
@@ -584,12 +688,14 @@ async fn start_audio_if_supported(
 /// Jalankan pipeline audio di thread dedikasi (capturer native tidak `Send`).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn start_audio_pipeline(
+    device_id: &str,
     track: Arc<webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample>,
     ssrc: rtc::rtp_transceiver::SSRC,
     payload_type: rtc::rtp_transceiver::PayloadType,
     route: AudioRoute,
     events: &mpsc::UnboundedSender<SessionEvent>,
 ) -> Result<AudioPipelineHandle, String> {
+    let device_id = device_id.to_string();
     let sink = TrackSink::new(track, ssrc, payload_type);
     let (active_tx, active_rx) = watch::channel(route.sends_to_tv());
     let (stop_tx, stop_rx) = watch::channel(false);
@@ -605,6 +711,7 @@ fn start_audio_pipeline(
                 Ok(rt) => rt,
                 Err(e) => {
                     let _ = ev.send(SessionEvent::AudioDegraded {
+                        device_id: Some(device_id.clone()),
                         message: format!("runtime audio: {e}"),
                     });
                     return;
@@ -612,6 +719,7 @@ fn start_audio_pipeline(
             };
             rt.block_on(async move {
                 let stats_ev = ev.clone();
+                let stats_device_id = device_id.clone();
                 let result = audio_pipeline::run(
                     audio_mod::default_capturer,
                     sink,
@@ -619,7 +727,10 @@ fn start_audio_pipeline(
                     active_rx,
                     stop_rx,
                     move |st: &AudioPipelineStats| {
-                        let _ = stats_ev.send(SessionEvent::AudioStats(st.clone()));
+                        let _ = stats_ev.send(SessionEvent::AudioStats {
+                            device_id: stats_device_id.clone(),
+                            stats: st.clone(),
+                        });
                     },
                 )
                 .await;
@@ -632,6 +743,7 @@ fn start_audio_pipeline(
                     ),
                     Err(e) => {
                         let _ = ev.send(SessionEvent::AudioDegraded {
+                            device_id: Some(device_id),
                             message: format!("audio pipeline berhenti: {e}"),
                         });
                     }
@@ -651,6 +763,7 @@ fn start_audio_pipeline(
 /// `sender_session` tetap kompilasi lintas platform).
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn start_audio_pipeline(
+    _device_id: &str,
     _track: Arc<webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample>,
     _ssrc: rtc::rtp_transceiver::SSRC,
     _payload_type: rtc::rtp_transceiver::PayloadType,
@@ -666,7 +779,7 @@ async fn stop_audio_pipeline(audio: &mut Option<AudioPipelineHandle>) {
         let _ = h.stop.send(true);
         let join = h.join;
         let res = tokio::time::timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(5),
             tokio::task::spawn_blocking(move || {
                 let _ = join.join();
             }),
@@ -691,6 +804,7 @@ struct PipelineHandle {
 /// dibuat dan dipakai di thread itu. Sink sample (`TrackSink`) tetap `Send`
 /// sehingga bisa menulis ke track WebRTC dari thread tersebut.
 fn start_pipeline(
+    device_id: &str,
     peer: &SenderPeer,
     target: &CaptureTarget,
     video: VideoSettings,
@@ -699,6 +813,7 @@ fn start_pipeline(
     events: &mpsc::UnboundedSender<SessionEvent>,
     h264: H264Tuning,
 ) -> Result<PipelineHandle, String> {
+    let device_id = device_id.to_string();
     let sink = TrackSink::new(peer.video_track(), ssrc, payload_type);
     let (stop_tx, stop_rx) = watch::channel(false);
     let ev = events.clone();
@@ -719,7 +834,8 @@ fn start_pipeline(
                 }
             };
             // Display virtual (Extended) dibuat di thread ini agar objek ObjC
-            // hidup selama pipeline dan dilepas saat thread berakhir.
+            // hidup selama pipeline; setelah stream berhenti, close() menunggu
+            // konfirmasi pelepasan dari CoreGraphics.
             // (Hanya macOS: tipe `VirtualDisplay` tidak ada di platform lain.)
             #[cfg(target_os = "macos")]
             let mut virtual_display: Option<crate::vdisplay::VirtualDisplay> = None;
@@ -756,10 +872,9 @@ fn start_pipeline(
                     }
                 }
             };
+            #[cfg(target_os = "macos")]
+            let cleanup_events = ev.clone();
             rt.block_on(async move {
-                // Hidupkan display virtual sampai pipeline selesai.
-                #[cfg(target_os = "macos")]
-                let _keep_virtual = &virtual_display;
                 let capturer = match crate::capture::capturer_for_display(&display_id) {
                     Ok(c) => c,
                     Err(e) => {
@@ -804,6 +919,7 @@ fn start_pipeline(
                     return;
                 }
                 let _ = ev.send(SessionEvent::PipelineStarted {
+                    device_id: device_id.clone(),
                     width: cfg.width,
                     height: cfg.height,
                     fps: cfg.fps,
@@ -837,7 +953,10 @@ fn start_pipeline(
 
                 let stats_ev = ev.clone();
                 match stream::run(capturer, encoder, sink, cfg, stop_rx, move |st| {
-                    let _ = stats_ev.send(SessionEvent::PipelineStats(st));
+                    let _ = stats_ev.send(SessionEvent::PipelineStats {
+                        device_id: device_id.clone(),
+                        stats: st,
+                    });
                 })
                 .await
                 {
@@ -850,6 +969,17 @@ fn start_pipeline(
                     Err(e) => tracing::warn!("pipeline berhenti: {e}"),
                 }
             });
+            // Pastikan object ObjC dilepas sebelum thread berakhir, lalu beri
+            // macOS waktu untuk menyelesaikan penghapusan display asinkron.
+            #[cfg(target_os = "macos")]
+            if let Some(vd) = virtual_display.take() {
+                let id = vd.display_id();
+                if let Err(e) = vd.close() {
+                    tracing::warn!(display_id = id, error = %e, "virtual display belum terlepas");
+                    let _ =
+                        cleanup_events.send(SessionEvent::Error(format!("layar tambahan: {e}")));
+                }
+            }
         })
         .map_err(|e| format!("spawn thread pipeline: {e}"))?;
 
@@ -861,6 +991,7 @@ fn start_pipeline(
 
 /// Resolusi parameter kirim (async) lalu jalankan pipeline di thread dedikasi.
 async fn maybe_start_pipeline(
+    device_id: &str,
     pipeline: &mut Option<PipelineHandle>,
     peer: Option<&SenderPeer>,
     target: Option<&CaptureTarget>,
@@ -876,7 +1007,16 @@ async fn maybe_start_pipeline(
         .video_send_params()
         .await
         .ok_or_else(|| "parameter kirim video belum ternegosiasi".to_string())?;
-    let handle = start_pipeline(peer, target, video, ssrc, payload_type, events, h264)?;
+    let handle = start_pipeline(
+        device_id,
+        peer,
+        target,
+        video,
+        ssrc,
+        payload_type,
+        events,
+        h264,
+    )?;
     *pipeline = Some(handle);
     Ok(())
 }
@@ -906,6 +1046,7 @@ async fn stop_pipeline(pipeline: &mut Option<PipelineHandle>) {
 /// Mengembalikan `Ok(true)` bila `PeerConnected` terlihat pada pemanggilan ini.
 async fn drain_peer(
     sink: &mut WsSink,
+    device_id: &str,
     peer: Option<&mut SenderPeer>,
     events: &mpsc::UnboundedSender<SessionEvent>,
 ) -> Result<bool, ()> {
@@ -914,9 +1055,15 @@ async fn drain_peer(
     loop {
         match p.next_event(Duration::from_millis(0)).await {
             Ok(PeerEvent::Ice(c)) => {
-                if send_msg(sink, &ClientMsg::Ice { candidate: c })
-                    .await
-                    .is_err()
+                if send_msg(
+                    sink,
+                    &ClientMsg::Ice {
+                        receiver_id: Some(device_id.to_string()),
+                        candidate: c,
+                    },
+                )
+                .await
+                .is_err()
                 {
                     let _ = events.send(SessionEvent::Ended {
                         reason: "ws-putus".into(),
@@ -926,7 +1073,9 @@ async fn drain_peer(
             }
             Ok(PeerEvent::Connected) => {
                 connected = true;
-                let _ = events.send(SessionEvent::PeerConnected);
+                let _ = events.send(SessionEvent::PeerConnected {
+                    device_id: device_id.to_string(),
+                });
             }
             Ok(PeerEvent::CtrlOpen) => {
                 let _ = events.send(SessionEvent::CtrlOpen);

@@ -50,6 +50,7 @@
               <button id="btn-pairing" class="text-button" type="button">Detail pairing</button>
             </div>
             <div id="receiver-list" class="receiver-list" aria-live="polite"></div>
+            <p id="receiver-select-note" class="field-note">Pilih satu atau beberapa TV yang akan menerima layar.</p>
           </section>
 
           <div id="status-callout" class="status-callout" role="alert" hidden>
@@ -87,9 +88,9 @@
             <div class="control-title"><h3 id="display-heading">Tampilan</h3></div>
             <div class="segmented-control">
               <label><input type="radio" name="display-mode" value="mirror" checked /><span>Cerminkan</span></label>
-              <label id="extended-option" hidden><input type="radio" name="display-mode" value="extended" /><span>Layar tambahan <em id="extended-badge">Eksperimental</em></span></label>
+              <label id="virtual-extended-option" hidden><input type="radio" name="display-mode" value="virtual" /><span>Layar virtual <em>Eksperimental</em></span></label>
             </div>
-            <p id="extended-reason" class="field-note" hidden></p>
+            <p id="virtual-extended-reason" class="field-note" hidden></p>
             <label id="display-source-control" class="field-label">
               <span>Layar yang dibagikan</span>
               <select id="display-source"><option>Memuat layar…</option></select>
@@ -123,6 +124,11 @@
                 <label class="field-label full"><span>Karakter gambar</span><select id="video-quality"><option value="balanced">Seimbang</option><option value="sharp">Tajam (teks)</option></select></label>
               </div>
               <p id="video-settings-note" class="field-note">1080p · 30 fps · Seimbang</p>
+              <section id="remote-input-setting" class="remote-input-setting" hidden aria-labelledby="remote-input-heading">
+                <h3 id="remote-input-heading">Kontrol remote TV</h3>
+                <label for="remote-input-toggle"><input id="remote-input-toggle" type="checkbox" /><span>Izinkan tombol remote mengontrol Mac</span></label>
+                <p id="remote-input-note" class="field-note">Arah dan OK diteruskan saat TV sedang streaming. Tombol Back dan Menu tetap ditangani di TV.</p>
+              </section>
               <button id="btn-diagnostics" class="secondary-button" type="button">Buka diagnostik</button>
             </div>
           </details>

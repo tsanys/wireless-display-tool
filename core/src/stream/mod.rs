@@ -221,7 +221,8 @@ where
             match capture_encode_send(&mut capturer, &mut encoder, &sink, &cfg, frame_duration)
                 .await
             {
-                Ok(n) => stats.frames += n,
+                Ok(Some(n)) => stats.frames += n,
+                Ok(None) => {}
                 Err(e) => {
                     stats.errors += 1;
                     // Error transien (mis. frame belum siap) tidak fatal;
@@ -255,7 +256,7 @@ async fn capture_encode_send<C, E, S>(
     sink: &S,
     cfg: &PipelineConfig,
     frame_duration: Duration,
-) -> Result<u64, StreamError>
+) -> Result<Option<u64>, StreamError>
 where
     C: ScreenCapturer,
     E: FrameEncoder,
@@ -263,7 +264,9 @@ where
 {
     // capture_frame sinkron/blocking (ScreenCaptureKit memompa runloop;
     // Windows menunggu channel). Aman: pipeline berjalan di thread dedikasi.
-    let raw = capturer.capture_frame()?;
+    let Some(raw) = capturer.capture_frame_timeout(cfg.frame_duration())? else {
+        return Ok(None);
+    };
     // Compose ke ukuran target: skala proporsional + letterbox hitam.
     // Target = ukuran panel TV (1920x1080) agar TV tampil 1:1 tanpa scaling.
     let scaled = scale_letterbox_bgra(&raw, cfg.width, cfg.height)?;
@@ -277,7 +280,7 @@ where
         sink.write(pkt.data, frame_duration).await?;
         written += 1;
     }
-    Ok(written)
+    Ok(Some(written))
 }
 
 /// Downscale BGRA dengan box filter (rata-rata area sumber per piksel tujuan).

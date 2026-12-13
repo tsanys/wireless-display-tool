@@ -58,3 +58,9 @@ core/examples/output/
 
 # Artefak uji UI Playwright MCP
 sender-app/.playwright-mcp/
+
+# Firecrawl research cache
+.firecrawl/
+
+# Generated codebase graph cache
+graphify-out/

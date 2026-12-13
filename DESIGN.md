@@ -208,3 +208,9 @@ The code is the focal content of this card. Keep its six digits large and tabula
 - **Don't** use pure black as a surface or pure white as ordinary text.
 - **Don't** use the muted metadata token for ordinary text where it misses the required contrast.
 - **Don't** reduce TV body instructions below 24sp or TV headings below 32sp.
+
+## Asset provenance
+
+Source and export history for icon assets is tracked in
+[`docs/ASSET_PROVENANCE.md`](docs/ASSET_PROVENANCE.md). The current desktop
+raster exports still need their generator and exact export command recorded.

@@ -12,8 +12,8 @@ revamp UX/fitur lanjutan masih berjalan
 
 Membangun tool custom untuk:
 1. **Mirror** — screen laptop (Mac/Windows) di-stream real-time ke Smart TV lewat jaringan lokal (WiFi/Ethernet/campuran).
-2. **Extend** (fase 2) — TV jadi virtual second monitor, bukan sekadar duplikat layar.
-3. **Ekstensi lain** (fase 3, opsional) — remote input (mouse/keyboard dari TV ke laptop), audio routing, multi-client.
+2. **Extend** (fase 2) — kirim layar kerja terpisah ke TV lewat layar virtual yang dibuat otomatis; tidak memerlukan monitor, kabel HDMI, atau dongle tambahan. Implementasi macOS memakai API privat dan tetap eksperimental.
+3. **Ekstensi lain** (fase 3, opsional) — remote keyboard dari TV ke laptop, audio routing, multi-client.
 
 Blueprint UX dan kontrak fitur terperinci ada di
 [`UI_UX_REVAMP_PLAN.md`](UI_UX_REVAMP_PLAN.md). Dokumen tersebut menjadi acuan
@@ -40,7 +40,7 @@ untuk redesign sender/receiver dan urutan implementasi Mirror/Extended/audio.
 | Signaling server | **Rust** (`axum` + `webrtc-rs`) | Di-embed ke dalam sender app, tidak perlu service terpisah |
 | Receiver (Android TV) | **Kotlin** + WebRTC Android SDK resmi | Native, ringan — RAM device cuma ~2GB |
 | Discovery | **mDNS** (`mdns-sd` di Rust, Android NSD API di receiver) + **fallback manual** (QR code / input IP:port) | Auto-discovery di LAN, dengan fallback kalau mDNS diblokir jaringan |
-| Transport | **WebRTC** (P2P, LAN) | Low-latency, adaptive bitrate built-in |
+| Transport | **WebRTC** (P2P, LAN) | Low-latency; WDT belum menghubungkan metrik receiver ke perubahan bitrate encoder |
 | TURN/STUN | Skip di MVP; `coturn` kalau nanti butuh akses luar LAN | — |
 
 ### Capture API per OS (dipanggil dari Rust core)
@@ -140,15 +140,17 @@ Tool ini harus tetap jalan selama sender & receiver berada di **jaringan lokal (
 - Target: mirror stabil, latency <300ms di LAN, tanpa fitur tambahan (belum ada UI cantik, belum ada remote control).
 
 ### Fase 2 — Extend Mode
-- Riset & implement virtual display driver:
+- Jalur pure wireless: sender membuat layar virtual sementara lalu menangkapnya sebagai source Extend. Pada macOS saat ini jalur ini memakai `CGVirtualDisplay`, API privat yang belum bisa dijanjikan stabil lintas versi.
+- Riset driver virtual display:
   - Windows: pakai **IddCx** (Indirect Display Driver framework resmi Microsoft).
   - macOS: riset `CGVirtualDisplay` API (perlu validasi ketersediaan & batasan di versi macOS target).
-- Sender bisa pilih source: mirror (capture display utama) vs extend (capture virtual display baru).
+- Sender bisa pilih source: mirror (capture display yang dipilih) vs extend (capture virtual display baru).
 
 ### Fase 3 — Ekstensi Fitur (opsional, prioritas belakangan)
-- Remote input: TV remote/app kirim event mouse/keyboard balik ke laptop (`SendInput` Windows / `CGEvent` macOS).
-- Audio routing bareng video track.
-- Multi-client / reconnect handling.
+- [x] Remote input keyboard dari TV ke macOS: opt-in sender, izin sistem diminta saat diaktifkan, hanya tombol arah/OK dan tombol umum yang diizinkan, hanya untuk TV yang sedang streaming. Windows di luar lingkup item ini; uji perangkat fisik tetap diperlukan.
+- [x] Audio routing bareng video track (empat route, termasuk live switching).
+- [x] Multi-client bersamaan: pilih beberapa receiver, signaling dan peer dimultiplex berdasarkan `deviceId`, TV lain tetap berjalan saat satu receiver putus.
+  Pipeline capture/encode/audio saat ini berjalan terpisah per TV terpilih; pemakaian CPU dan kestabilan multi-TV perlu diukur pada perangkat nyata.
 
 ### Fase UX — Revamp Sender & Receiver (bisa paralel setelah Mirror stabil)
 - Ubah sender menjadi alur: pilih TV → mode tampilan → lokasi suara → mulai.
@@ -229,15 +231,16 @@ wireless-display-tool/
 - [x] Ukur latency & stabilitas (target <300ms, tanpa drop frame signifikan di LAN normal). → **~300 ms terukur** (upstream ~50 ms; jalur panel ~250 ms), diterima sementara (lihat README T6).
 - [x] Handle reconnect dasar (TV/laptop disconnect sementara lalu reconnect).
 - [ ] Test kombinasi jaringan E2–E4 (Ethernet↔WiFi, beda band) — **belum diuji** (baseline WiFi↔WiFi ✅, lihat README checklist E).
-- [x] Test fallback manual/QR pairing di kondisi mDNS sengaja dimatikan/diblokir (simulasi jaringan yang isolasi multicast). → F1 (app-level, tanpa NSD) **✅ terverifikasi**; F2 (client isolation sejati) tidak dapat diuji karena memblokir unicast juga.
+- [x] Uji fallback manual IP:port:kode saat NSD diabaikan (F1 app-level) — **berhasil**. Client isolation sejati (F2) tidak dapat dilewati karena juga memblokir unicast. Tampilan QR tersedia; alur scan kamera TV tidak diklaim.
 - [ ] Validasi receiver di TV merek lain — **belum** (tidak ada perangkat lain).
 - [x] Ketajaman: letterbox 1:1 di sender (Q1) + encoder constant-quality (Q2) — host-verified; **konfirmasi visual di TV ⏳** (lihat §10).
 
 ### T7+ — Extend Mode (setelah MVP solid)
+- [ ] Stabilkan Extend virtual macOS lintas versi sistem, sleep/wake, perubahan topologi layar, pemulihan layout sebelumnya, dan sesi berulang.
 - [x] Riset kelayakan `IddCx` untuk Windows virtual display (keputusan & strategi di `docs/R5_DECISIONS.md`).
 - [ ] PoC driver IddCx minimal + signing — **belum** (butuh host Windows/WDK).
 - [x] Riset kelayakan `CGVirtualDisplay` untuk macOS, cek batasan versi OS.
-- [x] Integrasi virtual display sebagai source capture alternatif di sender. → **macOS selesai** (`core/src/vdisplay`, eksperimental, E2E device); Windows pending.
+- [x] Integrasi pembuatan virtual display sebagai source capture alternatif di sender. → **macOS eksperimental** (`core/src/vdisplay`, E2E device); Windows pending.
 
 ---
 
@@ -254,10 +257,10 @@ sudah dikonfirmasi lewat pengujian nyata (device/jaringan fisik).
   user (T4: TV muncul di daftar UI sender; T5: receiver menemukan sender via NSD).
   Catatan: token pairing tetap diketik manual sekali (token sengaja tidak
   di-advertise lewat mDNS demi keamanan — lihat §4).
-- **Fallback manual IP/QR saat mDNS gagal** — ⏳ menunggu (checklist F README).
-- **Klik "Start" → layar laptop muncul di TV dalam <5 detik** — ⏳ menunggu
-  (checklist A; pipeline capture→encode→track sudah host-verified, render di
-  TV belum).
+- **Fallback manual IP:port:kode saat mDNS gagal** — ✅ app-level tanpa NSD
+  terverifikasi; client isolation sejati tidak dapat dipulihkan oleh unicast.
+- **Klik "Start" → layar laptop muncul di TV dalam <5 detik** — video E2E sudah
+  dikonfirmasi di TV, tetapi durasi start-to-first-frame belum diukur.
 - **Latency end-to-end <300ms, tanpa judder berat (baseline Xiaomi TV ~2GB)** —
   ⏳ **~300 ms terukur (sedikit di atas target), diterima sementara.** Dekomposisi:
   upstream (capture→decode) ≈50 ms ✅; jalur render→display/panel ≈250 ms.
@@ -315,8 +318,9 @@ sudah dikonfirmasi lewat pengujian nyata (device/jaringan fisik).
 - Target fallback sekaligus cap quality mode **10 Mbps**.
 - Profile encoder E2E = **H.264 Baseline**, fmtp SDP
   `profile-level-id=42e02a` (level 4.2, sah untuk ~1080p-class).
-- Reconnect: **Stop tidak memutus TV** (re-arm); receiver kedua menggantikan
-  yang lama (`bye replaced`); token pairing baru dibuat pada setiap launch.
+- Reconnect: **Stop tidak memutus TV** (re-arm); koneksi baru dari instalasi
+  receiver yang sama menggantikan socket lama, sedangkan TV lain tetap aktif;
+  token pairing baru dibuat pada setiap launch.
 
 ---
 

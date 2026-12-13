@@ -14,6 +14,7 @@ pub fn run() {
             sender::get_capabilities,
             sender::start_sharing,
             sender::set_audio_route,
+            sender::set_remote_input_enabled,
             sender::export_diagnostics,
             sender::start_mirroring,
             sender::stop_mirroring,

@@ -25,6 +25,7 @@ class SignalingClient(
     private val onOffer: (sdp: String) -> Unit,
     private val onIce: (IceCandidateDto) -> Unit,
     private val onSessionConfig: (AudioSessionConfigDto) -> Unit = {},
+    private val onRemoteInputState: (Boolean) -> Unit = {},
     private val onError: (code: String, message: String) -> Unit,
     private val onClosed: (reason: String) -> Unit,
 ) {
@@ -63,6 +64,11 @@ class SignalingClient(
     /** Kirim ICE candidate lokal (trickle). */
     fun sendIce(candidate: IceCandidateDto) {
         send(ServerMsgParser.encode(IceOut(candidate = candidate)))
+    }
+
+    /** Forward a TV remote key while the sender has enabled remote input. */
+    fun sendRemoteKey(key: String, pressed: Boolean) {
+        send(ServerMsgParser.encode(RemoteInputOut(key = key, pressed = pressed)))
     }
 
     /** Tutup sesi dengan sopan (kirim bye). */
@@ -119,6 +125,7 @@ class SignalingClient(
                     is ServerMsg.Offer -> onOffer(msg.sdp)
                     is ServerMsg.Ice -> onIce(msg.candidate)
                     is ServerMsg.SessionConfig -> onSessionConfig(msg.audio)
+                    is ServerMsg.RemoteInputState -> onRemoteInputState(msg.enabled)
                     is ServerMsg.ErrorMsg -> onError(msg.code, msg.message)
                     is ServerMsg.Bye -> onClosed(msg.reason)
                     is ServerMsg.Unknown -> Log.d(TAG, "abaikan tipe: ${msg.type}")

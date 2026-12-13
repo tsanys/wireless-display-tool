@@ -33,6 +33,8 @@ object Protocol {
     const val TYPE_ANSWER = "answer"
     const val TYPE_ICE = "ice"
     const val TYPE_SESSION_CONFIG = "sessionConfig"
+    const val TYPE_REMOTE_INPUT = "remoteInput"
+    const val TYPE_REMOTE_INPUT_STATE = "remoteInputState"
     const val TYPE_ERROR = "error"
     const val TYPE_BYE = "bye"
 }
@@ -97,6 +99,12 @@ internal data class ByeOut(
     @SerializedName("reason") val reason: String?,
 )
 
+internal data class RemoteInputOut(
+    @SerializedName("type") val type: String = Protocol.TYPE_REMOTE_INPUT,
+    @SerializedName("key") val key: String,
+    @SerializedName("pressed") val pressed: Boolean,
+)
+
 // ---- Pesan masuk (server → receiver) ----
 
 /** Pesan server yang relevan untuk receiver. */
@@ -105,6 +113,7 @@ sealed interface ServerMsg {
     data class Offer(val sdp: String) : ServerMsg
     data class Ice(val candidate: IceCandidateDto) : ServerMsg
     data class SessionConfig(val audio: AudioSessionConfigDto) : ServerMsg
+    data class RemoteInputState(val enabled: Boolean) : ServerMsg
     data class ErrorMsg(val code: String, val message: String) : ServerMsg
     data class Bye(val reason: String) : ServerMsg
     /** Tipe tak dikenal (mis. `receiverJoined` yang hanya untuk sender). */
@@ -165,6 +174,9 @@ object ServerMsgParser {
                         ),
                     )
                 }
+                Protocol.TYPE_REMOTE_INPUT_STATE -> ServerMsg.RemoteInputState(
+                    enabled = obj.get("enabled")?.asBoolean ?: false,
+                )
                 Protocol.TYPE_BYE -> ServerMsg.Bye(obj.get("reason")?.asString ?: "")
                 else -> ServerMsg.Unknown(type)
             }

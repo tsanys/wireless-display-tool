@@ -80,6 +80,7 @@ class MainActivity : Activity() {
     private lateinit var tierText: TextView
     private lateinit var senderText: TextView
     private lateinit var audioText: TextView
+    private lateinit var remoteInputText: TextView
     private lateinit var statsText: TextView
     private lateinit var discoveryLabel: TextView
     private lateinit var senderList: LinearLayout
@@ -120,6 +121,7 @@ class MainActivity : Activity() {
     /** Status audio sesi (dari SessionConfig) untuk panel sesi. */
     private var audioActive = false
     private var audioRouteLabel = ""
+    private var remoteInputEnabled = false
 
     private val hideSessionPanel = object : Runnable {
         override fun run() {
@@ -153,6 +155,7 @@ class MainActivity : Activity() {
         tierText = findViewById(R.id.tier_text)
         senderText = findViewById(R.id.sender_text)
         audioText = findViewById(R.id.audio_text)
+        remoteInputText = findViewById(R.id.remote_input_text)
         statsText = findViewById(R.id.stats_text)
         discoveryLabel = findViewById(R.id.discovery_label)
         senderList = findViewById(R.id.sender_list)
@@ -307,6 +310,19 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (
+            remoteInputEnabled &&
+            videoShown &&
+            sessionPanel.visibility != View.VISIBLE &&
+            panelSetup.visibility != View.VISIBLE &&
+            (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)
+        ) {
+            val remoteKey = remoteKeyFor(event.keyCode)
+            if (remoteKey != null) {
+                signaling?.sendRemoteKey(remoteKey, event.action == KeyEvent.ACTION_DOWN)
+                return true
+            }
+        }
+        if (
             event.action == KeyEvent.ACTION_DOWN &&
             sessionPanel.visibility == View.VISIBLE &&
             event.keyCode != KeyEvent.KEYCODE_BACK
@@ -339,6 +355,20 @@ class MainActivity : Activity() {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /** Keep TV Back/Menu local; forward only common navigation keys to macOS. */
+    private fun remoteKeyFor(keyCode: Int): String? = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP -> "arrowUp"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "arrowDown"
+        KeyEvent.KEYCODE_DPAD_LEFT -> "arrowLeft"
+        KeyEvent.KEYCODE_DPAD_RIGHT -> "arrowRight"
+        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> "enter"
+        KeyEvent.KEYCODE_ESCAPE -> "escape"
+        KeyEvent.KEYCODE_DEL -> "backspace"
+        KeyEvent.KEYCODE_TAB -> "tab"
+        KeyEvent.KEYCODE_SPACE -> "space"
+        else -> null
     }
 
     @Deprecated("Android TV still routes remote Back through this callback")
@@ -505,6 +535,10 @@ class MainActivity : Activity() {
                 peer?.addIceCandidate(candidate)
             },
             onSessionConfig = { audio -> onSessionConfig(audio) },
+            onRemoteInputState = { enabled ->
+                remoteInputEnabled = enabled
+                remoteInputText.visibility = if (enabled && videoShown) View.VISIBLE else View.GONE
+            },
             onError = { code, message -> onSignalingError(code, message) },
             onClosed = { reason -> onRemoteClosed(reason) },
         ).also {
@@ -630,6 +664,7 @@ class MainActivity : Activity() {
     private fun onVideoFrame() {
         if (videoShown) return
         videoShown = true
+        remoteInputText.visibility = if (remoteInputEnabled) View.VISIBLE else View.GONE
         setStatus(UiState.CONNECTED, getString(R.string.status_video_shown))
         videoRenderer.visibility = View.VISIBLE
         panelSetup.visibility = View.GONE
@@ -663,6 +698,7 @@ class MainActivity : Activity() {
             peer = null
             offerHandled = false
             videoShown = false
+            remoteInputText.visibility = View.GONE
             audioActive = false
             audioText.text = ""
             statsText.text = ""
@@ -713,6 +749,8 @@ class MainActivity : Activity() {
         peer?.stopStatsLoop()
         statsText.text = ""
         audioText.text = ""
+        remoteInputEnabled = false
+        remoteInputText.visibility = View.GONE
         audioActive = false
         peer?.close()
         peer = null

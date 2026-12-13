@@ -5,6 +5,7 @@
 //! sender → forwarder event ke frontend via Tauri `emit`. Semua kontrak
 //! pesan mengikuti `docs/SIGNALING_PROTOCOL.md` (via wdt-core).
 
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
@@ -44,6 +45,7 @@ pub struct ReceiverView {
     pub device_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    pub audio_supported: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +98,7 @@ pub struct CapabilityReport {
     pub virtual_display: CapabilityState,
     pub system_audio_capture: CapabilityState,
     pub receiver_audio: bool,
+    pub remote_input: bool,
 }
 
 /// Mode display yang diminta user untuk satu sesi berbagi.
@@ -109,6 +112,7 @@ pub enum DisplayMode {
     Mirror {
         display_id: String,
     },
+    /// Buat display virtual melalui API privat macOS (eksperimental).
     Extended {
         width: u32,
         height: u32,
@@ -216,7 +220,11 @@ impl VideoSettingsUi {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareSettings {
+    /// Legacy single receiver field retained for older UI callers.
     pub receiver_id: String,
+    /// All TV targets selected for this share.
+    #[serde(default)]
+    pub receiver_ids: Vec<String>,
     pub display_mode: DisplayMode,
     pub audio_route: AudioRoute,
     #[serde(default)]
@@ -227,6 +235,7 @@ impl ShareSettings {
     fn mirror_defaults(receiver_id: String) -> Self {
         Self {
             receiver_id,
+            receiver_ids: Vec::new(),
             display_mode: DisplayMode::Mirror {
                 display_id: "main".to_string(),
             },
@@ -316,9 +325,10 @@ struct Inner {
     identity: Option<DeviceIdentity>,
     server_error: Option<String>,
     session_cmds: Option<mpsc::UnboundedSender<SessionCmd>>,
-    receiver: Option<ReceiverView>,
-    /// Kemampuan receiver aktif (None = belum terhubung / receiver lama).
-    receiver_caps: Option<ReceiverCaps>,
+    receivers: HashMap<String, ReceiverView>,
+    receiver_caps: HashMap<String, Option<ReceiverCaps>>,
+    streaming_receivers: HashSet<String>,
+    remote_input_enabled: bool,
     /// Snapshot diagnostik terakhir (diisi dari event pipeline/audio).
     pipeline_snapshot: Option<PipelineSnapshot>,
     audio_snapshot: Option<AudioSnapshot>,
@@ -344,8 +354,10 @@ impl AppState {
                 identity: None,
                 server_error: None,
                 session_cmds: None,
-                receiver: None,
-                receiver_caps: None,
+                receivers: HashMap::new(),
+                receiver_caps: HashMap::new(),
+                streaming_receivers: HashSet::new(),
+                remote_input_enabled: false,
                 pipeline_snapshot: None,
                 audio_snapshot: None,
                 mirror: MirrorStatus {
@@ -461,11 +473,14 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
             caps,
         } => {
             let mut inner = state.inner.lock().await;
-            inner.receiver = Some(ReceiverView {
+            let id = device_id.clone().unwrap_or_default();
+            let receiver = ReceiverView {
                 device_id: device_id.clone(),
                 device_name: device_name.clone(),
-            });
-            inner.receiver_caps = caps;
+                audio_supported: caps.map(|c| c.audio).unwrap_or(false),
+            };
+            inner.receivers.insert(id.clone(), receiver);
+            inner.receiver_caps.insert(id, caps);
             let _ = app.emit(
                 "receiver-joined",
                 serde_json::json!({
@@ -475,12 +490,13 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
                 }),
             );
         }
-        SessionEvent::ReceiverLeft { reason } => {
+        SessionEvent::ReceiverDisconnected { device_id, reason } => {
             let mut inner = state.inner.lock().await;
-            inner.receiver = None;
-            inner.receiver_caps = None;
-            inner.active_settings = None;
-            if inner.mirror.state != MirrorState::Idle {
+            inner.receivers.remove(&device_id);
+            inner.receiver_caps.remove(&device_id);
+            inner.streaming_receivers.remove(&device_id);
+            if inner.streaming_receivers.is_empty() && inner.mirror.state != MirrorState::Idle {
+                inner.active_settings = None;
                 inner.mirror = MirrorStatus {
                     state: MirrorState::Idle,
                     message: Some(reason.clone()),
@@ -491,19 +507,58 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
                 );
             }
             drop(inner);
+            let _ = app.emit(
+                "receiver-left",
+                serde_json::json!({ "deviceId": device_id, "reason": reason }),
+            );
+        }
+        SessionEvent::ReceiverLeft { reason } => {
+            let mut inner = state.inner.lock().await;
+            inner.receivers.clear();
+            inner.receiver_caps.clear();
+            inner.streaming_receivers.clear();
+            inner.active_settings = None;
+            inner.mirror = MirrorStatus {
+                state: MirrorState::Idle,
+                message: Some(reason.clone()),
+            };
+            let status = inner.mirror.clone();
+            drop(inner);
+            let _ = app.emit("mirror-status", status);
             let _ = app.emit("receiver-left", serde_json::json!({ "reason": reason }));
         }
-        SessionEvent::OfferSent => {
+        SessionEvent::OfferSent { .. } => {
             set_mirror(app, MirrorState::Offering, None).await;
         }
-        SessionEvent::AnswerReceived => {
+        SessionEvent::AnswerReceived { .. } => {
             set_mirror(app, MirrorState::Connecting, None).await;
         }
-        SessionEvent::PeerConnected => {
+        SessionEvent::PeerConnected { device_id } => {
+            state
+                .inner
+                .lock()
+                .await
+                .streaming_receivers
+                .insert(device_id.clone());
             set_mirror(app, MirrorState::Connected, None).await;
+        }
+        SessionEvent::RemoteInputState { enabled } => {
+            state.inner.lock().await.remote_input_enabled = enabled;
+            let _ = app.emit(
+                "remote-input-state",
+                serde_json::json!({ "enabled": enabled }),
+            );
+        }
+        SessionEvent::RemoteInput {
+            device_id,
+            key,
+            pressed,
+        } => {
+            let _ = (device_id, key, pressed);
         }
         SessionEvent::CtrlOpen | SessionEvent::CtrlMessage(_) => {}
         SessionEvent::PipelineStarted {
+            device_id,
             width,
             height,
             fps,
@@ -527,12 +582,16 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
             let _ = app.emit(
                 "mirror-pipeline",
                 serde_json::json!({
+                    "deviceId": device_id,
                     "width": width, "height": height, "fps": fps,
                     "ssrc": ssrc, "payloadType": payload_type,
                 }),
             );
         }
-        SessionEvent::PipelineStats(st) => {
+        SessionEvent::PipelineStats {
+            device_id,
+            stats: st,
+        } => {
             {
                 let mut inner = state.inner.lock().await;
                 let snap = inner.pipeline_snapshot.get_or_insert_with(Default::default);
@@ -545,6 +604,7 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
             let _ = app.emit(
                 "mirror-stats",
                 serde_json::json!({
+                    "deviceId": device_id,
                     "frames": st.frames,
                     "skipped": st.skipped,
                     "errors": st.errors,
@@ -552,7 +612,10 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
                 }),
             );
         }
-        SessionEvent::AudioStats(st) => {
+        SessionEvent::AudioStats {
+            device_id,
+            stats: st,
+        } => {
             {
                 let mut inner = state.inner.lock().await;
                 inner.audio_snapshot = Some(AudioSnapshot {
@@ -568,6 +631,7 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
             let _ = app.emit(
                 "audio-stats",
                 serde_json::json!({
+                    "deviceId": device_id,
                     "packetsSent": st.packets_sent,
                     "sentMs": st.sent_ms,
                     "dropped": st.dropped,
@@ -581,16 +645,20 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
             // Route audio aktif (live switching) — UI mengonfirmasi.
             let _ = app.emit("audio-route-changed", serde_json::json!({ "route": route }));
         }
-        SessionEvent::AudioDegraded { message } => {
+        SessionEvent::AudioDegraded { device_id, message } => {
             // Non-fatal: video tetap jalan. UI menampilkan peringatan.
             eprintln!("[wdt] audio degraded: {message}");
-            let _ = app.emit("audio-degraded", serde_json::json!({ "message": message }));
+            let _ = app.emit(
+                "audio-degraded",
+                serde_json::json!({ "deviceId": device_id, "message": message }),
+            );
         }
         SessionEvent::MirroringStopped => {
             let mut inner = state.inner.lock().await;
             inner.active_settings = None;
             inner.pipeline_snapshot = None;
             inner.audio_snapshot = None;
+            inner.streaming_receivers.clear();
             inner.mirror = MirrorStatus {
                 state: MirrorState::Idle,
                 message: None,
@@ -604,6 +672,8 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
             inner.active_settings = None;
             inner.pipeline_snapshot = None;
             inner.audio_snapshot = None;
+            inner.streaming_receivers.clear();
+            inner.remote_input_enabled = false;
             if inner.mirror.state != MirrorState::Idle {
                 inner.mirror = MirrorStatus {
                     state: MirrorState::Idle,
@@ -613,6 +683,10 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
                 drop(inner);
                 let _ = app.emit("mirror-status", status);
             }
+            let _ = app.emit(
+                "remote-input-state",
+                serde_json::json!({ "enabled": false }),
+            );
         }
         SessionEvent::Error(msg) => {
             set_mirror(app, MirrorState::Error, Some(msg)).await;
@@ -754,7 +828,7 @@ pub async fn set_device_name(app: AppHandle, name: String) -> Result<DeviceIdent
 #[tauri::command]
 pub async fn get_receivers(state: tauri::State<'_, AppState>) -> Result<Vec<ReceiverView>, String> {
     let inner = state.inner.lock().await;
-    Ok(inner.receiver.clone().into_iter().collect())
+    Ok(inner.receivers.values().cloned().collect())
 }
 
 #[tauri::command]
@@ -765,8 +839,7 @@ pub async fn get_mirror_status(state: tauri::State<'_, AppState>) -> Result<Mirr
 /// Capability nyata saat ini.
 ///
 /// `system_audio_capture` berasal dari probe platform (versi OS + izin);
-/// `receiver_audio` berasal dari caps receiver yang sedang terhubung —
-/// bukan konstanta `true`. Extended tetap dilaporkan belum tersedia.
+/// `receiver_audio` true bila setiap receiver yang terhubung mendukung audio.
 #[tauri::command]
 pub async fn get_capabilities(
     state: tauri::State<'_, AppState>,
@@ -781,12 +854,16 @@ pub async fn get_capabilities(
             width: display.width,
             height: display.height,
         })
-        .collect();
+        .collect::<Vec<_>>();
     let audio_probe = wdt_core::audio::capability();
     let vdisplay_probe = wdt_core::vdisplay::capability();
     let receiver_audio = {
         let inner = state.inner.lock().await;
-        inner.receiver_caps.map(|c| c.audio).unwrap_or(false)
+        !inner.receiver_caps.is_empty()
+            && inner
+                .receiver_caps
+                .values()
+                .all(|caps| caps.map(|c| c.audio).unwrap_or(false))
     };
     Ok(CapabilityReport {
         displays,
@@ -799,6 +876,7 @@ pub async fn get_capabilities(
             reason: audio_probe.reason,
         },
         receiver_audio,
+        remote_input: cfg!(target_os = "macos"),
     })
 }
 
@@ -816,6 +894,16 @@ fn capture_target_for(mode: &DisplayMode) -> CaptureTarget {
             refresh_hz: *refresh_hz,
         },
     }
+}
+
+fn validate_receiver_count(mode: &DisplayMode, receiver_ids: &[String]) -> Result<(), String> {
+    if receiver_ids.is_empty() {
+        return Err("Pilih setidaknya satu TV".to_string());
+    }
+    if matches!(mode, DisplayMode::Extended { .. }) && receiver_ids.len() > 1 {
+        return Err("Layar virtual saat ini hanya mendukung satu TV per sesi.".to_string());
+    }
+    Ok(())
 }
 
 /// Validasi route audio terhadap capability nyata.
@@ -894,16 +982,26 @@ pub async fn start_sharing(app: AppHandle, settings: ShareSettings) -> Result<()
         available: vd_probe.available,
         reason: vd_probe.reason.clone(),
     };
-    // Sumber gambar: display fisik untuk Mirror, display virtual untuk Extended.
+    // Mirror memakai display fisik yang ada; Extended membuat virtual display.
     let target = capture_target_for(&settings.display_mode);
     let state = app.state::<AppState>();
+    let requested_receiver_ids = if settings.receiver_ids.is_empty() {
+        vec![settings.receiver_id.clone()]
+    } else {
+        settings.receiver_ids.clone()
+    };
+    let mut seen_receiver_ids = HashSet::new();
+    let receiver_ids = requested_receiver_ids
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty() && seen_receiver_ids.insert(id.clone()))
+        .collect::<Vec<_>>();
+    validate_receiver_count(&settings.display_mode, &receiver_ids)?;
     let (cmds, audio_route, settings_video) = {
         let mut inner = state.inner.lock().await;
-        let receiver = inner
-            .receiver
-            .as_ref()
-            .ok_or_else(|| "Belum ada TV terhubung".to_string())?;
-        let receiver_caps = inner.receiver_caps;
+        if inner.receivers.is_empty() {
+            return Err("Belum ada TV terhubung".to_string());
+        }
         let displays = wdt_core::capture::available_displays()
             .map_err(|e| format!("Tidak dapat membaca daftar layar: {e}"))?
             .into_iter()
@@ -915,14 +1013,24 @@ pub async fn start_sharing(app: AppHandle, settings: ShareSettings) -> Result<()
                 height: display.height,
             })
             .collect::<Vec<_>>();
-        validate_share_settings(
-            &settings,
-            receiver,
-            receiver_caps,
-            &displays,
-            audio_probe.available,
-            &vd_state,
-        )?;
+        for id in &receiver_ids {
+            let receiver = inner
+                .receivers
+                .get(id)
+                .ok_or_else(|| format!("TV '{id}' tidak lagi terhubung"))?;
+            let caps = inner.receiver_caps.get(id).copied().flatten();
+            let mut receiver_settings = settings.clone();
+            receiver_settings.receiver_id = id.clone();
+            receiver_settings.receiver_ids.clear();
+            validate_share_settings(
+                &receiver_settings,
+                receiver,
+                caps,
+                &displays,
+                audio_probe.available,
+                &vd_state,
+            )?;
+        }
         let cmds = inner
             .session_cmds
             .clone()
@@ -930,10 +1038,12 @@ pub async fn start_sharing(app: AppHandle, settings: ShareSettings) -> Result<()
         let route = settings.audio_route;
         let settings_video = settings.video;
         inner.active_settings = Some(settings);
+        inner.streaming_receivers.clear();
         (cmds, route, settings_video)
     };
     if cmds
         .send(SessionCmd::StartOffer {
+            receiver_ids,
             target,
             audio_route,
             video: settings_video.to_core(),
@@ -954,7 +1064,27 @@ pub async fn set_audio_route(app: AppHandle, route: AudioRoute) -> Result<(), St
     let state = app.state::<AppState>();
     let cmds = {
         let inner = state.inner.lock().await;
-        let receiver_audio = inner.receiver_caps.map(|c| c.audio).unwrap_or(false);
+        let active_ids: Vec<String> = inner
+            .active_settings
+            .as_ref()
+            .map(|settings| {
+                if settings.receiver_ids.is_empty() {
+                    vec![settings.receiver_id.clone()]
+                } else {
+                    settings.receiver_ids.clone()
+                }
+            })
+            .unwrap_or_default();
+        let receiver_audio = !active_ids.is_empty()
+            && active_ids.iter().all(|id| {
+                inner
+                    .receiver_caps
+                    .get(id)
+                    .copied()
+                    .flatten()
+                    .map(|c| c.audio)
+                    .unwrap_or(false)
+            });
         if !audio_route_allowed(route, audio_probe.available, receiver_audio) {
             if !audio_probe.available {
                 return Err(
@@ -975,8 +1105,27 @@ pub async fn set_audio_route(app: AppHandle, route: AudioRoute) -> Result<(), St
     Ok(())
 }
 
-/// Mulai mirroring ke receiver terhubung. `receiver_id` dicocokkan dengan
-/// deviceId receiver aktif (kosong = pakai yang terhubung, untuk MVP 1 slot).
+/// Toggle keyboard forwarding from active TV remotes to this macOS host.
+#[tauri::command]
+pub async fn set_remote_input_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    if enabled {
+        wdt_core::remote_input::request_access()?;
+    }
+    let state = app.state::<AppState>();
+    let cmds = state
+        .inner
+        .lock()
+        .await
+        .session_cmds
+        .clone()
+        .ok_or_else(|| "Sesi berbagi belum siap".to_string())?;
+    cmds.send(SessionCmd::SetRemoteInputEnabled(enabled))
+        .map_err(|_| "Sesi berbagi berhenti. Jalankan ulang aplikasi.".to_string())?;
+    state.inner.lock().await.remote_input_enabled = enabled;
+    Ok(())
+}
+
+/// Mulai mirroring ke satu receiver (kompatibilitas command lama).
 #[tauri::command]
 pub async fn start_mirroring(app: AppHandle, receiver_id: String) -> Result<(), String> {
     start_sharing(app, ShareSettings::mirror_defaults(receiver_id)).await
@@ -994,7 +1143,11 @@ pub async fn stop_mirroring(app: AppHandle) -> Result<(), String> {
     };
     cmds.send(SessionCmd::StopMirroring)
         .map_err(|_| "sesi sender mati".to_string())?;
-    state.inner.lock().await.active_settings = None;
+    {
+        let mut inner = state.inner.lock().await;
+        inner.active_settings = None;
+        inner.streaming_receivers.clear();
+    }
     set_mirror(&app, MirrorState::Idle, None).await;
     Ok(())
 }
@@ -1032,8 +1185,12 @@ pub async fn export_diagnostics(
             None => (None, None),
         };
         diagnostics_bundle(DiagnosticsInput {
-            receiver_id: inner.receiver.as_ref().and_then(|r| r.device_id.clone()),
-            receiver_audio: inner.receiver_caps.map(|c| c.audio).unwrap_or(false),
+            receiver_id: inner.receivers.keys().next().cloned(),
+            receiver_audio: !inner.receiver_caps.is_empty()
+                && inner
+                    .receiver_caps
+                    .values()
+                    .all(|caps| caps.map(|c| c.audio).unwrap_or(false)),
             display_mode,
             audio_route,
             mirror_state: format!("{:?}", inner.mirror.state).to_lowercase(),
@@ -1175,6 +1332,7 @@ mod tests {
         ReceiverView {
             device_id: Some("tv-keluarga".to_string()),
             device_name: Some("TV Keluarga".to_string()),
+            audio_supported: true,
         }
     }
 
@@ -1574,5 +1732,21 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&read_back).expect("parse");
         assert_eq!(parsed["session"]["mirrorState"], "idle");
         assert_eq!(parsed["privacy"]["redactedPairingCode"], true);
+    }
+
+    #[test]
+    fn virtual_display_is_limited_to_one_receiver() {
+        let ids = vec!["tv-a".to_string(), "tv-b".to_string()];
+        let virtual_mode = DisplayMode::Extended {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 30,
+        };
+        let mirror_mode = DisplayMode::Mirror {
+            display_id: "main".to_string(),
+        };
+
+        assert!(validate_receiver_count(&virtual_mode, &ids).is_err());
+        assert!(validate_receiver_count(&mirror_mode, &ids).is_ok());
     }
 }
