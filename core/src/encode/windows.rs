@@ -754,13 +754,13 @@ impl Drop for BufferLockGuard<'_> {
 /// Baca bytes dari seluruh buffer sample output.
 fn read_sample(sample: &IMFSample) -> Result<Vec<u8>, EncodeError> {
     let mut total = Vec::new();
-    let count = sample
-        .GetBufferCount()
-        .map_err(|e| mf_err("GetBufferCount", e))?;
+    // SAFETY: sample valid milik encoder; GetBufferCount/GetBufferByIndex
+    // mengikuti kontrak COM Media Foundation.
+    let count = unsafe { sample.GetBufferCount() }.map_err(|e| mf_err("GetBufferCount", e))?;
     for i in 0..count {
-        let buf: IMFMediaBuffer = sample
-            .GetBufferByIndex(i)
-            .map_err(|e| mf_err("GetBufferByIndex", e))?;
+        // SAFETY: indeks i berada dalam rentang count yang baru dibaca.
+        let buf: IMFMediaBuffer =
+            unsafe { sample.GetBufferByIndex(i) }.map_err(|e| mf_err("GetBufferByIndex", e))?;
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut max_len = 0u32;
         let mut cur_len = 0u32;
@@ -797,13 +797,13 @@ fn read_sample(sample: &IMFSample) -> Result<Vec<u8>, EncodeError> {
 /// Ambil blob SPS+PPS Annex B dari media type output.
 fn read_sequence_header(media_type: &IMFMediaType) -> Vec<u8> {
     let mut sps_pps = Vec::new();
-    if let Ok(size) = media_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
+    // SAFETY: media_type valid; GetBlobSize/GetBlob membaca atribut MF.
+    let size = unsafe { media_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) };
+    if let Ok(size) = size {
         if size > 0 {
             let mut buf = vec![0u8; size as usize];
-            if media_type
-                .GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, None)
-                .is_ok()
-            {
+            // SAFETY: buf sepanjang size yang dilaporkan GetBlobSize.
+            if unsafe { media_type.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, None) }.is_ok() {
                 sps_pps = buf;
             }
         }
