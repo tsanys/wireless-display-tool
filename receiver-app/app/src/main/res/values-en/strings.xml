@@ -17,7 +17,7 @@
     <string name="low_latency_restart">Close and reopen the app to apply this change.</string>
     <string name="btn_manual_show">Settings and manual connection</string>
     <string name="btn_manual_hide">Close advanced settings</string>
-    <string name="sender_available_fmt">%1$s\nAvailable on this network</string>
+    <string name="sender_available_fmt">%1$s\n%2$s · Available on this network</string>
     <string name="pairing_token_prompt_fmt">Enter the 6-digit pairing code for %1$s</string>
     <string name="manual_invalid">Address is not valid yet. Use the format IP:port:code.</string>
     <string name="status_contacting_fmt">Contacting %1$s…</string>
@@ -68,7 +68,7 @@
     <string name="panel_connect_title">Laptops on this network</string>
     <string name="token_hint">Enter the six digits shown on the selected laptop.</string>
     <string name="token_label">Pairing code</string>
-    <string name="selected_sender_fmt">Connect to %1$s</string>
+    <string name="selected_sender_fmt">Connect to %1$s\n%2$s</string>
     <string name="btn_connect_selected">Connect to this laptop</string>
     <string name="btn_change_sender">Choose another laptop</string>
     <string name="receiver_name_label">This TV’s name</string>
@@ -76,6 +76,7 @@
     <string name="receiver_name_saved">TV name saved.</string>
     <string name="receiver_name_invalid">TV name must be at least 2 characters.</string>
     <string name="selected_sender_lost_fmt">%1$s is no longer available. Choose another laptop.</string>
+    <string name="selected_sender_changed_fmt">The address of %1$s changed. Choose it again from the list.</string>
     <string name="panel_hint">Press OK to show this panel again.</string>
     <string name="btn_disconnect_label">Disconnect</string>
     <string name="btn_hide_session_label">Close</string>

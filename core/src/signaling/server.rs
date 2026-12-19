@@ -5,16 +5,19 @@
 //! `docs/SIGNALING_PROTOCOL.md` untuk kontrak pesan.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
+use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -22,13 +25,62 @@ use super::protocol::{
     ClientMsg, ErrorCode, PROTO_VERSION, ReceiverCaps, Role, ServerMsg, WS_PATH, server_ident,
 };
 
-/// Kanal keluar per-koneksi: mengantar ServerMsg ke task penulis WS.
-type PeerTx = mpsc::UnboundedSender<OutBox>;
+/// Kapasitas antrean keluar per-koneksi. Penuh = peer tidak membaca → putus.
+const OUTBOX_CAPACITY: usize = 64;
+/// Batas ukuran frame/pesan WS (SDP offer/answer muat di 64 KiB).
+const MAX_WS_FRAME_SIZE: usize = 64 * 1024;
+/// Batas koneksi pra-handshake (belum hello) per alamat IP.
+const MAX_PENDING_PER_IP: usize = 8;
+/// Batas waktu menerima `hello` setelah koneksi dibuka.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Batas panjang field identitas receiver dari `hello`.
+const MAX_DEVICE_ID_LEN: usize = 64;
+const MAX_DEVICE_NAME_LEN: usize = 64;
+/// Throttle pairing receiver per-IP.
+const AUTH_VERIFY_DELAY: Duration = Duration::from_millis(50);
+const AUTH_FAILURE_BASE_DELAY: Duration = Duration::from_millis(100);
+const AUTH_FAILURE_MAX_DELAY: Duration = Duration::from_secs(2);
+const AUTH_MAX_FAILURES: u32 = 5;
+const AUTH_BAN_DURATION: Duration = Duration::from_secs(30);
 
 /// Pesan untuk task penulis WS: kirim JSON atau tutup dengan handshake.
 enum OutBox {
     Msg(ServerMsg),
     Close,
+}
+
+/// Kanal keluar per-koneksi dengan penanda backpressure.
+#[derive(Clone)]
+struct PeerTx {
+    tx: mpsc::Sender<OutBox>,
+    overflow: Arc<AtomicBool>,
+}
+
+impl PeerTx {
+    fn new(tx: mpsc::Sender<OutBox>, overflow: Arc<AtomicBool>) -> Self {
+        Self { tx, overflow }
+    }
+
+    /// Coba antrekan pesan tanpa memblokir. Antrean penuh menandai koneksi
+    /// untuk diputus (peer lambat/tidak membaca).
+    fn try_send(&self, item: OutBox) -> bool {
+        match self.tx.try_send(item) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.overflow.store(true, Ordering::Relaxed);
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+
+    fn same_channel(&self, other: &Self) -> bool {
+        self.tx.same_channel(&other.tx)
+    }
+
+    fn is_overflowed(&self) -> bool {
+        self.overflow.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Clone)]
@@ -46,10 +98,22 @@ struct Slots {
     remote_input_enabled: bool,
 }
 
+#[derive(Default)]
+struct AuthAttempt {
+    failures: u32,
+    banned_until: Option<Instant>,
+}
+
 struct SharedState {
     slots: tokio::sync::Mutex<Slots>,
     /// Token pairing 6-digit aktif untuk sesi server ini.
     token: String,
+    /// Secret per-run hanya untuk klien sender native (loopback).
+    sender_token: String,
+    /// Throttle percobaan token receiver per-IP.
+    auth: StdMutex<HashMap<IpAddr, AuthAttempt>>,
+    /// Jumlah koneksi pra-hello per-IP.
+    pending: Arc<StdMutex<HashMap<IpAddr, usize>>>,
 }
 
 impl SharedState {
@@ -57,7 +121,93 @@ impl SharedState {
         Self {
             slots: tokio::sync::Mutex::new(Slots::default()),
             token: token.unwrap_or_else(|| format!("{:06}", fastrand::u32(0..1_000_000))),
+            sender_token: format!("{:016x}{:016x}", fastrand::u64(..), fastrand::u64(..)),
+            auth: StdMutex::new(HashMap::new()),
+            pending: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    fn ban_remaining(&self, ip: IpAddr) -> Option<Duration> {
+        let now = Instant::now();
+        let mut auth = self.auth.lock().unwrap_or_else(|e| e.into_inner());
+        let attempt = auth.get_mut(&ip)?;
+        match attempt.banned_until {
+            Some(until) if until > now => Some(until - now),
+            Some(_) => {
+                attempt.banned_until = None;
+                attempt.failures = 0;
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn record_auth_failure(&self, ip: IpAddr) -> Duration {
+        let now = Instant::now();
+        let mut auth = self.auth.lock().unwrap_or_else(|e| e.into_inner());
+        if auth.len() > 4096 {
+            auth.retain(|_, entry| entry.banned_until.is_some_and(|until| until > now));
+        }
+        let attempt = auth.entry(ip).or_default();
+        if attempt.banned_until.is_some_and(|until| until <= now) {
+            attempt.banned_until = None;
+            attempt.failures = 0;
+        }
+        attempt.failures = attempt.failures.saturating_add(1);
+        if attempt.failures >= AUTH_MAX_FAILURES {
+            let extra = attempt.failures - AUTH_MAX_FAILURES;
+            let multiplier = 1u32 << extra.min(4);
+            attempt.banned_until = Some(now + AUTH_BAN_DURATION * multiplier);
+        }
+        let shift = attempt.failures.saturating_sub(1).min(5);
+        AUTH_FAILURE_BASE_DELAY
+            .saturating_mul(1u32 << shift)
+            .min(AUTH_FAILURE_MAX_DELAY)
+    }
+
+    fn clear_auth_failures(&self, ip: IpAddr) {
+        self.auth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&ip);
+    }
+}
+
+/// Penjaga hitungan koneksi pra-handshake; di-drop saat koneksi selesai
+/// (atau bila upgrade dibatalkan).
+struct PendingGuard {
+    pending: Arc<StdMutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = pending.get_mut(&self.ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                pending.remove(&self.ip);
+            }
+        }
+    }
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+/// Bersihkan field identitas receiver: buang karakter kontrol, batasi panjang.
+fn sanitize_device_field(raw: &str, max_chars: usize) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
     }
 }
 
@@ -67,6 +217,8 @@ pub struct SignalingServer {
     pub local_addr: SocketAddr,
     /// Token pairing aktif.
     pub token: String,
+    /// Secret per-run untuk klien sender native (query `senderToken`).
+    pub sender_token: String,
     shutdown: mpsc::Sender<()>,
 }
 
@@ -97,6 +249,7 @@ pub async fn spawn_with_token(
 ) -> std::io::Result<SignalingServer> {
     let state = Arc::new(SharedState::with_token(token));
     let token = state.token.clone();
+    let sender_token = state.sender_token.clone();
 
     let app = Router::new()
         .route(WS_PATH, get(ws_upgrade))
@@ -121,6 +274,7 @@ pub async fn spawn_with_token(
     Ok(SignalingServer {
         local_addr,
         token,
+        sender_token,
         shutdown: shutdown_tx,
     })
 }
@@ -128,10 +282,46 @@ pub async fn spawn_with_token(
 async fn ws_upgrade(
     State(state): State<Arc<SharedState>>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
+    // Browser selalu mengirim Origin pada WebSocket. Backend native (sender
+    // loopback & receiver Android) tidak mengirimnya; tolak halaman web.
+    if headers.contains_key(header::ORIGIN) {
+        return (StatusCode::FORBIDDEN, "origin browser tidak diizinkan").into_response();
+    }
+    let host_ok = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|host| {
+            !host.is_empty() && !host.chars().any(|c| c.is_control() || c.is_whitespace())
+        });
+    if !host_ok {
+        return (StatusCode::BAD_REQUEST, "host tidak valid").into_response();
+    }
+
+    {
+        let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let count = pending.entry(peer_addr.ip()).or_insert(0);
+        if *count >= MAX_PENDING_PER_IP {
+            return (StatusCode::TOO_MANY_REQUESTS, "terlalu banyak koneksi").into_response();
+        }
+        *count += 1;
+    }
+    let guard = PendingGuard {
+        pending: state.pending.clone(),
+        ip: peer_addr.ip(),
+    };
+    let sender_auth = query.get("senderToken").cloned();
+
     tracing::debug!(%peer_addr, "WS connect");
-    ws.on_upgrade(move |socket| handle_socket(state, peer_addr, socket))
+    ws.max_message_size(MAX_WS_FRAME_SIZE)
+        .max_frame_size(MAX_WS_FRAME_SIZE)
+        .on_upgrade(move |socket| async move {
+            let _guard = guard;
+            handle_socket(state, peer_addr, socket, sender_auth).await;
+        })
 }
 
 fn resolve_receiver_id(
@@ -146,9 +336,9 @@ fn resolve_receiver_id(
     }
 }
 
-/// Kirim error lalu tutup slot — helper sinkron.
+/// Kirim error lalu tutup slot — helper sinkron (non-blocking).
 fn send_error(tx: &PeerTx, code: ErrorCode, message: &str) {
-    let _ = tx.send(OutBox::Msg(ServerMsg::Error {
+    let _ = tx.try_send(OutBox::Msg(ServerMsg::Error {
         code,
         message: message.to_string(),
     }));
@@ -156,20 +346,27 @@ fn send_error(tx: &PeerTx, code: ErrorCode, message: &str) {
 
 /// Kirim pesan biasa.
 fn send_msg(tx: &PeerTx, msg: ServerMsg) {
-    let _ = tx.send(OutBox::Msg(msg));
+    let _ = tx.try_send(OutBox::Msg(msg));
 }
 
 /// Tutup koneksi dengan WS close handshake yang benar.
 fn send_close(tx: &PeerTx) {
-    let _ = tx.send(OutBox::Close);
+    let _ = tx.try_send(OutBox::Close);
 }
 
-async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: WebSocket) {
+async fn handle_socket(
+    state: Arc<SharedState>,
+    peer_addr: SocketAddr,
+    socket: WebSocket,
+    sender_auth: Option<String>,
+) {
     let conn_id = CONN_ID.fetch_add(1, Ordering::Relaxed);
     let (mut ws_sink, mut ws_stream) = socket.split();
 
-    // Kanal penulis: task ini satu-satunya pemilik sink WS.
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutBox>();
+    // Kanal penulis terbatas: peer yang tidak membaca diputus, bukan
+    // dibiarkan menumpuk memori tanpa batas.
+    let (raw_tx, mut out_rx) = mpsc::channel::<OutBox>(OUTBOX_CAPACITY);
+    let out_tx = PeerTx::new(raw_tx, Arc::new(AtomicBool::new(false)));
 
     // Role dikunci saat hello; sebelum itu pesan ditolak.
     let mut role: Option<Role> = None;
@@ -200,7 +397,22 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
     });
 
     loop {
-        let Some(Ok(frame)) = ws_stream.next().await else {
+        if out_tx.is_overflowed() {
+            break;
+        }
+        let next = if role.is_none() {
+            match tokio::time::timeout(HELLO_TIMEOUT, ws_stream.next()).await {
+                Ok(item) => item,
+                Err(_) => {
+                    send_error(&out_tx, ErrorCode::Unexpected, "timeout menunggu hello");
+                    send_close(&out_tx);
+                    break;
+                }
+            }
+        } else {
+            ws_stream.next().await
+        };
+        let Some(Ok(frame)) = next else {
             break;
         };
         match frame {
@@ -232,12 +444,17 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
                         }
                         match wanted {
                             Role::Sender => {
-                                // Sender hanya boleh dari loopback.
-                                if !peer_addr.ip().is_loopback() {
+                                // Sender harus dari loopback DAN membawa secret
+                                // per-run yang diberikan server ke proses native.
+                                let authorized = peer_addr.ip().is_loopback()
+                                    && sender_auth.as_deref().is_some_and(|presented| {
+                                        constant_time_eq(presented, &state.sender_token)
+                                    });
+                                if !authorized {
                                     send_error(
                                         &out_tx,
                                         ErrorCode::BadToken,
-                                        "role sender hanya untuk koneksi loopback",
+                                        "sender butuh kredensial loopback yang valid",
                                     );
                                     send_close(&out_tx);
                                     break;
@@ -262,15 +479,53 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
                                 role = Some(Role::Sender);
                             }
                             Role::Receiver => {
+                                let ip = peer_addr.ip();
+                                if let Some(remaining) = state.ban_remaining(ip) {
+                                    tracing::warn!(
+                                        %ip,
+                                        remaining_ms = remaining.as_millis() as u64,
+                                        "pairing sementara dibanned"
+                                    );
+                                    send_error(
+                                        &out_tx,
+                                        ErrorCode::BadToken,
+                                        "terlalu banyak percobaan token; coba lagi nanti",
+                                    );
+                                    send_close(&out_tx);
+                                    break;
+                                }
+                                // Delay konstan kecil di jalur verifikasi.
+                                tokio::time::sleep(AUTH_VERIFY_DELAY).await;
                                 let token = token.unwrap_or_default();
-                                if token != state.token {
+                                if !constant_time_eq(&token, &state.token) {
+                                    let delay = state.record_auth_failure(ip);
+                                    tokio::time::sleep(delay).await;
                                     send_error(&out_tx, ErrorCode::BadToken, "token pairing salah");
                                     send_close(&out_tx);
                                     break;
                                 }
-                                let id = device_id
-                                    .filter(|value| !value.trim().is_empty())
-                                    .unwrap_or_else(|| format!("receiver-{conn_id}"));
+                                state.clear_auth_failures(ip);
+
+                                let id = match device_id {
+                                    None => format!("receiver-{conn_id}"),
+                                    Some(raw) => {
+                                        match sanitize_device_field(&raw, MAX_DEVICE_ID_LEN) {
+                                            Some(id) => id,
+                                            None => {
+                                                send_error(
+                                                    &out_tx,
+                                                    ErrorCode::Unexpected,
+                                                    "deviceId tidak valid",
+                                                );
+                                                send_close(&out_tx);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                };
+                                let device_name = device_name.and_then(|name| {
+                                    sanitize_device_field(&name, MAX_DEVICE_NAME_LEN)
+                                });
                                 let slot = ReceiverSlot {
                                     id: id.clone(),
                                     device_name,
@@ -278,27 +533,18 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
                                     tx: out_tx.clone(),
                                 };
                                 let mut slots = state.slots.lock().await;
-                                // Reconnect from the same installation replaces
-                                // only its own stale socket; other TVs stay active.
-                                if let Some(old) = slots.receivers.insert(id.clone(), slot.clone())
-                                {
-                                    send_msg(
-                                        &old.tx,
-                                        ServerMsg::Bye {
-                                            receiver_id: Some(id.clone()),
-                                            reason: "replaced".to_string(),
-                                        },
+                                // Jangan biarkan identitas yang sama menimpa
+                                // koneksi lain yang masih hidup (eviction).
+                                if slots.receivers.contains_key(&id) {
+                                    send_error(
+                                        &out_tx,
+                                        ErrorCode::Unexpected,
+                                        "deviceId sudah terdaftar",
                                     );
-                                    if let Some(tx) = &slots.sender {
-                                        send_msg(
-                                            tx,
-                                            ServerMsg::ReceiverLeft {
-                                                device_id: id.clone(),
-                                                reason: "replaced".to_string(),
-                                            },
-                                        );
-                                    }
+                                    send_close(&out_tx);
+                                    break;
                                 }
+                                slots.receivers.insert(id.clone(), slot.clone());
                                 if let Some(tx) = &slots.sender {
                                     send_msg(
                                         tx,
@@ -603,7 +849,11 @@ async fn handle_socket(state: Arc<SharedState>, peer_addr: SocketAddr, socket: W
     // Matikan penulis dengan anggun: tutup kanal agar antrean (termasuk
     // error + close handshake) terkirim dulu; abort hanya sebagai fallback.
     drop(out_tx);
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), writer).await;
+    let mut writer = writer;
+    let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
+    if !writer.is_finished() {
+        writer.abort();
+    }
 }
 
 #[cfg(test)]
@@ -620,6 +870,15 @@ mod tests {
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{WS_PATH}"))
             .await
             .expect("connect WS");
+        ws
+    }
+
+    async fn connect_sender(addr: SocketAddr, sender_token: &str) -> TestWs {
+        let (ws, _) = tokio_tungstenite::connect_async(format!(
+            "ws://{addr}{WS_PATH}?senderToken={sender_token}"
+        ))
+        .await
+        .expect("connect sender WS");
         ws
     }
 
@@ -668,7 +927,7 @@ mod tests {
         ));
 
         // Sender baru connect setelahnya.
-        let mut sender = connect(addr).await;
+        let mut sender = connect_sender(addr, &server.sender_token).await;
         send_json(
             &mut sender,
             &ClientMsg::Hello {
@@ -701,7 +960,7 @@ mod tests {
         let addr = server.local_addr;
 
         // --- sender hello (loopback) -> helloOk
-        let mut sender = connect(addr).await;
+        let mut sender = connect_sender(addr, &server.sender_token).await;
         send_json(
             &mut sender,
             &ClientMsg::Hello {
@@ -883,7 +1142,7 @@ mod tests {
         let server = spawn(SocketAddr::from(([127, 0, 0, 1], 0))).await.unwrap();
         let addr = server.local_addr;
 
-        let mut sender = connect(addr).await;
+        let mut sender = connect_sender(addr, &server.sender_token).await;
         send_json(
             &mut sender,
             &ClientMsg::Hello {
@@ -972,7 +1231,7 @@ mod tests {
         let server = spawn(SocketAddr::from(([127, 0, 0, 1], 0))).await.unwrap();
         let addr = server.local_addr;
 
-        let mut sender = connect(addr).await;
+        let mut sender = connect_sender(addr, &server.sender_token).await;
         send_json(
             &mut sender,
             &ClientMsg::Hello {
@@ -1017,7 +1276,7 @@ mod tests {
         let server = spawn(SocketAddr::from(([127, 0, 0, 1], 0))).await.unwrap();
         let addr = server.local_addr;
 
-        let mut sender = connect(addr).await;
+        let mut sender = connect_sender(addr, &server.sender_token).await;
         send_json(
             &mut sender,
             &ClientMsg::Hello {

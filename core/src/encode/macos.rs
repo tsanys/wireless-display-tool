@@ -130,7 +130,32 @@ unsafe extern "C-unwind" fn vt_output_callback(
 unsafe fn copy_frame_into(pixel_buffer: &CVPixelBuffer, frame: &Frame) -> Result<(), EncodeError> {
     let w = frame.width as usize;
     let h = frame.height as usize;
-    // SAFETY: lock/unlock berpasangan; base valid selama lock.
+    if w == 0 || h == 0 {
+        return Err(EncodeError::Encode("dimensi frame 0 tidak valid".into()));
+    }
+    let row_bytes = w
+        .checked_mul(4)
+        .ok_or_else(|| EncodeError::Encode("lebar baris overflow".into()))?;
+    let src_stride = frame.stride as usize;
+    if src_stride < row_bytes {
+        return Err(EncodeError::Encode(format!(
+            "stride {} lebih kecil dari lebar baris {}",
+            src_stride, row_bytes
+        )));
+    }
+    let need = src_stride
+        .checked_mul(h)
+        .ok_or_else(|| EncodeError::Encode("stride*height overflow".into()))?;
+    if frame.data.len() < need {
+        return Err(EncodeError::Encode(
+            "buffer frame lebih kecil dari stride*height".into(),
+        ));
+    }
+    frame
+        .validate()
+        .map_err(|e| EncodeError::Encode(format!("frame tidak valid: {e}")))?;
+
+    // SAFETY: lock/unlock berpasangan lewat closure; base valid selama lock.
     unsafe {
         let lock = CVPixelBufferLockBaseAddress(pixel_buffer, CVPixelBufferLockFlags(0));
         if lock != kCVReturnSuccess {
@@ -138,28 +163,38 @@ unsafe fn copy_frame_into(pixel_buffer: &CVPixelBuffer, frame: &Frame) -> Result
                 "CVPixelBufferLockBaseAddress gagal ({lock})"
             )));
         }
-        let dst = CVPixelBufferGetBaseAddress(pixel_buffer) as *mut u8;
-        let dst_bpr = CVPixelBufferGetBytesPerRow(pixel_buffer);
-        if dst.is_null() {
-            CVPixelBufferUnlockBaseAddress(pixel_buffer, CVPixelBufferLockFlags(0));
-            return Err(EncodeError::Encode("base address pixel buffer null".into()));
+        let result = (|| -> Result<(), EncodeError> {
+            let dst = CVPixelBufferGetBaseAddress(pixel_buffer) as *mut u8;
+            let dst_bpr = CVPixelBufferGetBytesPerRow(pixel_buffer);
+            if dst.is_null() {
+                return Err(EncodeError::Encode("base address pixel buffer null".into()));
+            }
+            if dst_bpr < row_bytes {
+                return Err(EncodeError::Encode(format!(
+                    "bytesPerRow pixel buffer {} lebih kecil dari lebar baris {}",
+                    dst_bpr, row_bytes
+                )));
+            }
+            for y in 0..h {
+                let src_off = y
+                    .checked_mul(src_stride)
+                    .ok_or_else(|| EncodeError::Encode("offset sumber overflow".into()))?;
+                let dst_off = y
+                    .checked_mul(dst_bpr)
+                    .ok_or_else(|| EncodeError::Encode("offset tujuan overflow".into()))?;
+                let src = frame.data.as_ptr().add(src_off);
+                let out = dst.add(dst_off);
+                std::ptr::copy_nonoverlapping(src, out, row_bytes);
+            }
+            Ok(())
+        })();
+        let unlock = CVPixelBufferUnlockBaseAddress(pixel_buffer, CVPixelBufferLockFlags(0));
+        result?;
+        if unlock != kCVReturnSuccess {
+            return Err(EncodeError::Encode(format!(
+                "CVPixelBufferUnlockBaseAddress gagal ({unlock})"
+            )));
         }
-        let src_stride = frame.stride as usize;
-        let need = src_stride
-            .checked_mul(h)
-            .ok_or_else(|| EncodeError::Encode("stride*height overflow".into()))?;
-        if frame.data.len() < need {
-            CVPixelBufferUnlockBaseAddress(pixel_buffer, CVPixelBufferLockFlags(0));
-            return Err(EncodeError::Encode(
-                "buffer frame lebih kecil dari stride*height".into(),
-            ));
-        }
-        for y in 0..h {
-            let src = frame.data.as_ptr().add(y * src_stride);
-            let out = dst.add(y * dst_bpr);
-            std::ptr::copy_nonoverlapping(src, out, w * 4);
-        }
-        CVPixelBufferUnlockBaseAddress(pixel_buffer, CVPixelBufferLockFlags(0));
     }
     Ok(())
 }
@@ -518,6 +553,9 @@ impl FrameEncoder for MacosEncoder {
                 frame.width, frame.height, w, h
             )));
         }
+        frame
+            .validate()
+            .map_err(|e| EncodeError::Encode(format!("frame tidak valid: {e}")))?;
         // SAFETY: pixel buffer reusable milik encoder; VT selesai dengan
         // frame SEBELUMNYA karena encode_frame menunggu callback output.
         let pix = unsafe {

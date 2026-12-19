@@ -175,6 +175,8 @@ class ReceiverPeerConnection(
                 onFailure("PeerConnection belum siap")
                 return@runOnMain
             }
+            localDescriptionApplied = false
+            pendingRemoteCandidates.clear()
             val offer = SessionDescription(SessionDescription.Type.OFFER, sdp)
             pc.setRemoteDescription(object : SdpObserver {
                 override fun onCreateSuccess(desc: SessionDescription?) = Unit
@@ -237,9 +239,17 @@ class ReceiverPeerConnection(
 
     /** Tambah ICE candidate dari sender (trickle). */
     fun addIceCandidate(dto: IceCandidateDto) {
+        if (!isValidCandidate(dto)) {
+            Log.w(TAG, "ICE remote diabaikan: format tidak valid")
+            return
+        }
         runOnMain {
             val pc = peerConnection ?: return@runOnMain
             if (!localDescriptionApplied) {
+                if (pendingRemoteCandidates.size >= MAX_PENDING_REMOTE_CANDIDATES) {
+                    Log.w(TAG, "buffer ICE remote penuh; kandidat dibuang")
+                    return@runOnMain
+                }
                 // Transport belum siap; simpan agar tidak dibuang libwebrtc.
                 pendingRemoteCandidates.add(dto)
                 Log.i(TAG, "ICE remote di-buffer (transport belum siap): ${dto.candidate}")
@@ -248,6 +258,14 @@ class ReceiverPeerConnection(
             addIceNow(pc, dto)
         }
     }
+
+    private fun isValidCandidate(dto: IceCandidateDto): Boolean =
+        dto.candidate.isNotBlank() &&
+            dto.candidate.length <= MAX_ICE_CANDIDATE_CHARS &&
+            dto.candidate.none { c -> Character.isISOControl(c) } &&
+            dto.sdpMid.length <= MAX_SDP_MID_CHARS &&
+            dto.sdpMid.none { c -> Character.isISOControl(c) } &&
+            dto.sdpMLineIndex in 0..MAX_SDP_MLINE_INDEX
 
     private fun addIceNow(pc: PeerConnection, dto: IceCandidateDto) {
         // Harden: mid kosong membuat libwebrtc membuang kandidat
@@ -409,6 +427,8 @@ class ReceiverPeerConnection(
             renderer = null
             peerConnection?.let { pc -> runCatching { pc.close() } }
             peerConnection = null
+            pendingRemoteCandidates.clear()
+            localDescriptionApplied = false
             attachedTracks.clear()
             firstFrameNotified = false
             emitState(PeerState.CLOSED)
@@ -546,6 +566,10 @@ class ReceiverPeerConnection(
     companion object {
         private const val TAG = "ReceiverPeerConnection"
         private const val STUN_URL = "stun:stun.l.google.com:19302"
+        private const val MAX_PENDING_REMOTE_CANDIDATES = 32
+        private const val MAX_ICE_CANDIDATE_CHARS = 1024
+        private const val MAX_SDP_MID_CHARS = 32
+        private const val MAX_SDP_MLINE_INDEX = 64
 
         /**
          * Debug T6: pasang [LatencyProbeSink] untuk mengukur usia frame di sink.

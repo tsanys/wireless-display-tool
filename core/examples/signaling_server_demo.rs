@@ -52,6 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("pairing token:    {}", server.token);
     println!("pairing string:   {}:{}:{}", ip, port, server.token);
     println!("endpoint WS:      ws://{ip}:{port}/ws");
+    println!("sender token:     {}", server.sender_token);
     println!("(Ctrl-C untuk berhenti)");
 
     tokio::signal::ctrl_c().await?;

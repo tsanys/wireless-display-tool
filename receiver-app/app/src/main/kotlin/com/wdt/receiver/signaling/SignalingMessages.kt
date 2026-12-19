@@ -37,6 +37,12 @@ object Protocol {
     const val TYPE_REMOTE_INPUT_STATE = "remoteInputState"
     const val TYPE_ERROR = "error"
     const val TYPE_BYE = "bye"
+
+    /** Batas ukuran pesan signaling (frame WebSocket) yang diterima. */
+    const val MAX_MESSAGE_BYTES = 64 * 1024
+    const val MAX_ICE_CANDIDATE_CHARS = 1024
+    const val MAX_SDP_MID_CHARS = 32
+    const val MAX_SDP_MLINE_INDEX = 64
 }
 
 /**
@@ -138,6 +144,11 @@ object ServerMsgParser {
     private val gson = GsonBuilder().disableHtmlEscaping().create()
 
     fun parse(raw: String): ServerMsg? {
+        if (raw.length > Protocol.MAX_MESSAGE_BYTES ||
+            raw.toByteArray(Charsets.UTF_8).size > Protocol.MAX_MESSAGE_BYTES
+        ) {
+            return null
+        }
         val obj: JsonObject = runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull()
             ?: return null
         val type = obj.get("type")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
@@ -150,11 +161,22 @@ object ServerMsgParser {
                 Protocol.TYPE_OFFER -> ServerMsg.Offer(obj.get("sdp")?.asString ?: "")
                 Protocol.TYPE_ICE -> {
                     val c = obj.getAsJsonObject("candidate")
+                    val candidate = c.get("candidate")?.asString ?: ""
+                    val sdpMid = c.get("sdpMid")?.asString ?: "0"
+                    val sdpMLineIndex = c.get("sdpMLineIndex")?.asInt ?: 0
+                    require(
+                        candidate.isNotBlank() &&
+                            candidate.length <= Protocol.MAX_ICE_CANDIDATE_CHARS &&
+                            candidate.none { c -> Character.isISOControl(c) } &&
+                            sdpMid.length <= Protocol.MAX_SDP_MID_CHARS &&
+                            sdpMid.none { c -> Character.isISOControl(c) } &&
+                            sdpMLineIndex in 0..Protocol.MAX_SDP_MLINE_INDEX,
+                    ) { "kandidat ICE tidak valid" }
                     ServerMsg.Ice(
                         IceCandidateDto(
-                            candidate = c.get("candidate")?.asString ?: "",
-                            sdpMid = c.get("sdpMid")?.asString ?: "0",
-                            sdpMLineIndex = c.get("sdpMLineIndex")?.asInt ?: 0,
+                            candidate = candidate,
+                            sdpMid = sdpMid,
+                            sdpMLineIndex = sdpMLineIndex,
                         ),
                     )
                 }

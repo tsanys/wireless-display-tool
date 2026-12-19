@@ -43,19 +43,29 @@ menonaktifkan job publish saat input tersebut aktif.
 
 ## Konsekuensi artefak unsigned
 
-- **macOS**: pengguna harus klik-kanan → *Open* (atau
-  `xattr -dr com.apple.quarantine`) karena Gatekeeper memblokir aplikasi tanpa
-  notarization. Untuk menghilangkannya perlu Apple Developer ID + notarization
-  (`APPLE_CERTIFICATE`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_PASSWORD`).
-- **Windows**: SmartScreen menampilkan peringatan "Windows protected your PC" →
-  *More info* → *Run anyway*. Untuk menghilangkannya perlu sertifikat
-  code-signing (`tauri.conf.json` → `bundle.windows.certificateThumbprint`
-  atau secrets di CI).
+- **macOS**: Gatekeeper memblokir aplikasi tanpa notarization dan
+  menampilkannya sebagai unidentified developer. Jangan sarankan pengguna
+  melewati Gatekeeper atau menghapus atribut karantina
+  (`xattr -dr com.apple.quarantine`); minta mereka menunggu rilis
+  ber-signing/notarized atau build dari source. Untuk menghilangkan peringatan
+  perlu Apple Developer ID + notarization (`APPLE_CERTIFICATE`, `APPLE_ID`,
+  `APPLE_TEAM_ID`, `APPLE_PASSWORD`).
+- **Windows**: SmartScreen menampilkan peringatan "Windows protected your PC"
+  untuk artefak tanpa sertifikat. Jangan sarankan pengguna menekan
+  *Run anyway* secara buta; verifikasi hash + build provenance dulu atau build
+  dari source. Untuk menghilangkannya perlu sertifikat code-signing
+  (`tauri.conf.json` → `bundle.windows.certificateThumbprint` atau secrets di
+  CI).
 - **Android**: APK ditandatangani **debug keystore** sehingga dapat dipasang
   langsung (sideload), tetapi tidak untuk Play Store dan tidak dapat
   di-`update` dengan build ber-keystore rilis. Untuk rilis produksi perlu
   keystore + `signingConfigs` di `receiver-app/app/build.gradle.kts` dan secret
   CI (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, dll).
+
+Setiap job build melampirkan **build provenance attestation** GitHub
+(`actions/attest-build-provenance`) untuk artefak yang dihasilkan. Attestation
+membuktikan artefak dibuat oleh workflow rilis resmi dari commit tag tertentu,
+tetapi tidak menggantikan code signing/notarization untuk identitas publisher.
 
 ## Menyiapkan signing (nanti)
 
@@ -89,8 +99,21 @@ jalankan:
 shasum -a 256 -c SHA256SUMS
 ```
 
-Manifest mendeteksi file rusak atau berubah dibanding manifest yang diunduh.
-Pemeriksaan ini tidak menggantikan code signing atau notarization.
+Lalu verifikasi build provenance dengan GitHub CLI (`gh`):
+
+```bash
+gh attestation verify wdt-sender-<tag>-macos-universal.dmg \
+  --repo tsanys/wireless-display-tool
+gh attestation verify wdt-sender-<tag>-windows-x64-setup.exe \
+  --repo tsanys/wireless-display-tool
+gh attestation verify wdt-receiver-<tag>-android.apk \
+  --repo tsanys/wireless-display-tool
+```
+
+`SHA256SUMS` mendeteksi file rusak/berubah dibanding manifest, sedangkan
+attestation memverifikasi artefak dibangun oleh workflow rilis resmi pada repo
+ini. Keduanya **tidak** menggantikan code signing atau notarization; sampai
+signing aktif, jangan sarankan pengguna menonaktifkan Gatekeeper/SmartScreen.
 
 - **.dmg**: buka di macOS, pastikan aplikasi berjalan dan dapat menemukan TV
   (butuh izin Screen Recording + Local Network).

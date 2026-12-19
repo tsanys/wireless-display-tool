@@ -7,6 +7,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 
 /**
@@ -65,6 +66,12 @@ class NsdDiscovery(
     /** serviceInfo mentah per instanceName (untuk menandai hilang). */
     private val rawServices = LinkedHashMap<String, NsdServiceInfo>()
     private var resolving = false
+    private var resolveScheduled = false
+    private var lastResolveStartedMs = 0L
+    private val resolveTick = Runnable {
+        resolveScheduled = false
+        resolveNext()
+    }
 
     private val discoveryListener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(serviceType: String) {
@@ -72,15 +79,30 @@ class NsdDiscovery(
         }
 
         override fun onServiceFound(service: NsdServiceInfo) {
-            val name = service.serviceName ?: return
+            val name = service.serviceName?.takeIf { it.isNotBlank() } ?: return
+            if (name.length > MAX_INSTANCE_NAME_CHARS) {
+                Log.w(TAG, "nama service terlalu panjang; diabaikan")
+                return
+            }
+            if (!rawServices.containsKey(name) && rawServices.size >= MAX_RAW_SERVICES) {
+                Log.w(TAG, "batas service mentah tercapai; $name diabaikan")
+                return
+            }
             rawServices[name] = service
-            pendingResolve.addLast(name)
+            if (name !in pendingResolve) {
+                if (pendingResolve.size >= MAX_PENDING_RESOLVE) {
+                    Log.w(TAG, "antrean resolve penuh; $name diabaikan")
+                    return
+                }
+                pendingResolve.addLast(name)
+            }
             resolveNext()
         }
 
         override fun onServiceLost(service: NsdServiceInfo) {
             val name = service.serviceName ?: return
             rawServices.remove(name)
+            pendingResolve.remove(name)
             val key = resolvedKeyByInstance.remove(name) ?: name
             if (resolved.remove(key) != null) {
                 publish()
@@ -113,29 +135,57 @@ class NsdDiscovery(
 
         override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
             resolving = false
-            val name = serviceInfo.serviceName ?: run {
-                resolveNext()
-                return
+            val name = serviceInfo.serviceName
+                ?.takeIf { it.isNotBlank() && it.length <= MAX_INSTANCE_NAME_CHARS }
+                ?: run {
+                    resolveNext()
+                    return
+                }
+            val host = resolveHostAddress(serviceInfo)?.takeIf {
+                it.isNotBlank() && it.length <= MAX_HOST_CHARS &&
+                    it.none { c -> Character.isISOControl(c) } && it.none(Char::isWhitespace)
             }
-            val host = resolveHostAddress(serviceInfo)
             val port = serviceInfo.port
-            if (host == null || port <= 0) {
+            if (host == null || port !in 1..65535) {
                 resolveNext()
                 return
             }
-            val deviceId = txtString(serviceInfo, "id")?.takeIf { it.isNotBlank() }
+            val deviceId = txtString(serviceInfo, "id")
+                ?.trim()
+                ?.takeIf {
+                    it.isNotEmpty() && it.length <= MAX_DEVICE_ID_CHARS &&
+                        it.none { c -> Character.isISOControl(c) }
+                }
             val key = deviceId ?: name
+            val displayNameFallback = name.removePrefix("WDT ").ifBlank { name }
+            val displayName = txtString(serviceInfo, "name")
+                ?.filter { c -> !Character.isISOControl(c) }
+                ?.trim()
+                ?.take(MAX_DISPLAY_NAME_CHARS)
+                ?.ifBlank { displayNameFallback }
+                ?: displayNameFallback
+            val version = txtString(serviceInfo, "ver")
+                ?.filter { c -> !Character.isISOControl(c) }
+                ?.trim()
+                ?.take(MAX_VERSION_CHARS)
+                ?.ifBlank { null }
             resolvedKeyByInstance.put(name, key)?.takeIf { it != key }?.let { resolved.remove(it) }
+            if (!resolved.containsKey(key) && resolved.size >= MAX_RESOLVED_SENDERS) {
+                val oldestKey = resolved.keys.firstOrNull()
+                if (oldestKey != null) {
+                    resolved.remove(oldestKey)
+                    resolvedKeyByInstance.values.removeAll { it == oldestKey }
+                }
+            }
+            resolved.remove(key)
             resolved[key] = SenderInfo(
                 deviceId = deviceId,
-                displayName = txtString(serviceInfo, "name")?.trim().orEmpty().ifBlank {
-                    name.removePrefix("WDT ").ifBlank { name }
-                },
+                displayName = displayName,
                 instanceName = name,
                 host = host,
                 port = port,
-                proto = txtString(serviceInfo, "proto")?.toIntOrNull(),
-                version = txtString(serviceInfo, "ver"),
+                proto = txtString(serviceInfo, "proto")?.trim()?.toIntOrNull()?.takeIf { it > 0 },
+                version = version,
             )
             publish()
             resolveNext()
@@ -146,11 +196,14 @@ class NsdDiscovery(
     fun start() {
         if (discovering) return
         acquireLock()
+        main.removeCallbacks(resolveTick)
         resolved.clear()
         resolvedKeyByInstance.clear()
         rawServices.clear()
         pendingResolve.clear()
         resolving = false
+        resolveScheduled = false
+        lastResolveStartedMs = 0L
         runCatching {
             nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
             discovering = true
@@ -167,17 +220,34 @@ class NsdDiscovery(
             runCatching { nsdManager.stopServiceDiscovery(discoveryListener) }
             discovering = false
         }
+        main.removeCallbacks(resolveTick)
+        resolveScheduled = false
         releaseLock()
     }
 
     private fun resolveNext() {
-        if (resolving) return
-        val nextName = pendingResolve.removeFirstOrNull() ?: return
-        val service = rawServices[nextName] ?: run {
-            resolveNext()
+        if (resolving || pendingResolve.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        val wait = MIN_RESOLVE_INTERVAL_MS - (now - lastResolveStartedMs)
+        if (wait > 0) {
+            if (!resolveScheduled) {
+                resolveScheduled = true
+                main.postDelayed(resolveTick, wait)
+            }
             return
         }
+        var nextName: String? = null
+        var service: NsdServiceInfo? = null
+        while (pendingResolve.isNotEmpty()) {
+            val candidate = pendingResolve.removeFirst()
+            val raw = rawServices[candidate] ?: continue
+            nextName = candidate
+            service = raw
+            break
+        }
+        if (nextName == null || service == null) return
         resolving = true
+        lastResolveStartedMs = now
         // resolveService deprecated di API 34 (diganti registerServiceInfoCallback),
         // tapi tetap didukung dan merupakan satu-satunya jalur untuk API < 34
         // (baseline device Android 11 / API 30).
@@ -186,6 +256,7 @@ class NsdDiscovery(
             .onFailure {
                 Log.w(TAG, "resolveService gagal untuk $nextName", it)
                 resolving = false
+                resolveNext()
             }
     }
 
@@ -241,5 +312,15 @@ class NsdDiscovery(
 
         /** Sama dengan MDNS_SERVICE_TYPE di core (bentuk Android tanpa domain). */
         const val SERVICE_TYPE = "_wdt._tcp"
+
+        private const val MAX_RAW_SERVICES = 128
+        private const val MAX_PENDING_RESOLVE = 64
+        private const val MAX_RESOLVED_SENDERS = 64
+        private const val MIN_RESOLVE_INTERVAL_MS = 150L
+        private const val MAX_INSTANCE_NAME_CHARS = 128
+        private const val MAX_DEVICE_ID_CHARS = 64
+        private const val MAX_DISPLAY_NAME_CHARS = 64
+        private const val MAX_HOST_CHARS = 255
+        private const val MAX_VERSION_CHARS = 32
     }
 }

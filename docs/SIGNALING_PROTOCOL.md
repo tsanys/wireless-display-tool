@@ -6,6 +6,10 @@ Kontrak signaling antara **sender app** (laptop, embed server) dan
 `core/src/signaling/protocol.rs`; keduanya harus sinkron.
 
 - Transport: WebSocket, endpoint `ws://<sender-ip>:8420/ws`
+  - **Peringatan keamanan:** v1 memakai `ws://` tanpa enkripsi di LAN
+    tepercaya. Token pairing, SDP, dan ICE dapat disadap oleh pihak lain di
+    segmen jaringan yang sama; media tetap terenkripsi DTLS/SRTP. Jangan pakai
+    di jaringan publik/tidak tepercaya. Lihat `SECURITY.md`.
 - Encoding: JSON text frame, satu pesan per frame
 - Discriminator: field `"type"` (camelCase untuk semua field)
 - Versi protokol: `proto: 1`
@@ -14,13 +18,14 @@ Kontrak signaling antara **sender app** (laptop, embed server) dan
 
 | Peran | Dari mana | Token | Jumlah |
 |---|---|---|---|
-| `sender` | loopback saja (127.0.0.1/::1) | tanpa token | maks 1 |
-| `receiver` | LAN mana pun | **wajib** token pairing 6-digit | beberapa aktif |
+| `sender` | loopback saja (127.0.0.1/::1) | wajib secret per-run `senderToken` di query WS | maks 1 |
+| `receiver` | LAN mana pun | **wajib** token pairing 6-digit (hello) | beberapa aktif |
 
 - Token 6-digit numeric dibuat ulang setiap sender app dibuka. Token tidak
   dipersist, sehingga kode dari launch sebelumnya tidak dapat dipakai lagi.
-- Receiver dengan `deviceId` yang sama menggantikan koneksi lama untuk instalasi itu; receiver lain tetap terhubung bersamaan.
+- Receiver dengan `deviceId` yang sama ditolak (`error unexpected`, "deviceId sudah terdaftar") alih-alih menggantikan koneksi lama; receiver lain tetap terhubung bersamaan.
 - Semua pesan selain `hello` sebelum handshake → `error unexpected`.
+- Upgrade WebSocket dengan header `Origin` (halaman browser) ditolak; hanya klien native yang diizinkan.
 
 ## Pesan client → server
 

@@ -9,8 +9,18 @@ dependency.
 - Screen video and system audio are sent **peer-to-peer** (WebRTC/SRTP) between
   the sender and the receiver; they do not transit any third party.
 - A small signaling server is **embedded in the sender app** and binds on the
-  LAN. Connections are protected by a **6-digit pairing token** generated per
-  session. The token is never advertised over mDNS.
+  LAN. Receiver sessions must present a **6-digit pairing token** generated per
+  session; the token is never advertised over mDNS and has per-IP failure
+  throttling/banning.
+- **Signaling is transmitted over cleartext WebSocket (`ws://`) in v1.** The
+  pairing token, SDP offers/answers, and ICE candidates are visible to anyone
+  who can observe traffic on the same LAN segment; signaling has no TLS/mTLS
+  or certificate pinning yet. Media itself remains protected end-to-end by
+  WebRTC DTLS/SRTP. This is an accepted limitation for the trusted-LAN threat
+  model only; do not use WDT on shared/untrusted networks until `wss://` with
+  authenticated certificates is implemented.
+- The signaling server rejects browser-origin WebSocket upgrades and requires
+  loopback plus a per-run secret for the sender role.
 - **Public STUN servers** are used only for ICE candidate gathering; media does
   not flow through them in the supported (same-LAN) scenarios.
 - The diagnostics export writes a local JSON file containing **technical state

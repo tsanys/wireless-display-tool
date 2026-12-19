@@ -17,7 +17,7 @@
     <string name="low_latency_restart">Tutup dan buka ulang aplikasi untuk menerapkan perubahan ini.</string>
     <string name="btn_manual_show">Pengaturan dan koneksi manual</string>
     <string name="btn_manual_hide">Tutup pengaturan lanjutan</string>
-    <string name="sender_available_fmt">%1$s\nTersedia di jaringan ini</string>
+    <string name="sender_available_fmt">%1$s\n%2$s · Tersedia di jaringan ini</string>
     <string name="pairing_token_prompt_fmt">Masukkan kode pairing 6 digit untuk %1$s</string>
     <string name="manual_invalid">Alamat belum valid. Gunakan format IP:port:kode.</string>
     <string name="status_contacting_fmt">Menghubungi %1$s…</string>
@@ -68,7 +68,7 @@
     <string name="panel_connect_title">Laptop di jaringan ini</string>
     <string name="token_hint">Masukkan enam digit yang terlihat di laptop terpilih.</string>
     <string name="token_label">Kode pairing</string>
-    <string name="selected_sender_fmt">Hubungkan ke %1$s</string>
+    <string name="selected_sender_fmt">Hubungkan ke %1$s\n%2$s</string>
     <string name="btn_connect_selected">Hubungkan ke laptop ini</string>
     <string name="btn_change_sender">Pilih laptop lain</string>
     <string name="receiver_name_label">Nama TV ini</string>
@@ -76,6 +76,7 @@
     <string name="receiver_name_saved">Nama TV disimpan.</string>
     <string name="receiver_name_invalid">Nama TV minimal 2 karakter.</string>
     <string name="selected_sender_lost_fmt">%1$s tidak lagi tersedia. Pilih laptop lain.</string>
+    <string name="selected_sender_changed_fmt">Alamat %1$s berubah. Pilih ulang laptop dari daftar.</string>
     <string name="panel_hint">Tekan OK untuk menampilkan panel ini lagi.</string>
     <string name="btn_disconnect_label">Putuskan koneksi</string>
     <string name="btn_hide_session_label">Tutup</string>

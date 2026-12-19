@@ -278,10 +278,21 @@ function renderReceivers(): void {
     button.className = `receiver-choice${selected ? " selected" : ""}`;
     button.setAttribute("aria-pressed", String(selected));
     button.disabled = busyStates.has(mirrorStatus.state) || mirrorStatus.state === "connected";
-    button.innerHTML = `
-      <span class="receiver-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M9 21h6M12 18v3"/></svg></span>
-      <span><strong>${receiver.deviceName?.trim() || humanizeDeviceId(id)}</strong><small>${t("Terhubung dan siap")}</small></span>
-      <span class="selected-check" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg></span>`;
+    const icon = document.createElement("span");
+    icon.className = "receiver-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = `<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M9 21h6M12 18v3"/></svg>`;
+    const text = document.createElement("span");
+    const name = document.createElement("strong");
+    name.textContent = receiver.deviceName?.trim() || humanizeDeviceId(id);
+    const status = document.createElement("small");
+    status.textContent = t("Terhubung dan siap");
+    text.append(name, status);
+    const check = document.createElement("span");
+    check.className = "selected-check";
+    check.setAttribute("aria-hidden", "true");
+    check.innerHTML = `<svg viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg>`;
+    button.replaceChildren(icon, text, check);
     button.onclick = () => {
       if (selectedReceivers.has(id)) selectedReceivers.delete(id);
       else selectedReceivers.add(id);

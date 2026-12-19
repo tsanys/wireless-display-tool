@@ -404,6 +404,7 @@ pub async fn init_sender(app: AppHandle) -> Result<(), String> {
     };
     let port = server.local_addr.port();
     let token = server.token.clone();
+    let sender_ws_token = server.sender_token.clone();
 
     // 2. Advertise mDNS.
     let ip = local_ip();
@@ -419,8 +420,8 @@ pub async fn init_sender(app: AppHandle) -> Result<(), String> {
     )
     .map_err(|e| format!("mDNS advertise gagal: {e}"))?;
 
-    // 3. Sesi sender via loopback.
-    let url = format!("ws://127.0.0.1:{port}/ws");
+    // 3. Sesi sender via loopback dengan secret per-run.
+    let url = format!("ws://127.0.0.1:{port}/ws?senderToken={sender_ws_token}");
     let mut session = sender_session::spawn_sender_session(&url, SenderMode::VideoOnly)
         .await
         .map_err(|e| format!("loopback session gagal: {e}"))?;
@@ -472,19 +473,34 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
             device_name,
             caps,
         } => {
+            let Some(id) = device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+            else {
+                eprintln!("receiverJoined tanpa deviceId valid diabaikan");
+                return;
+            };
             let mut inner = state.inner.lock().await;
-            let id = device_id.clone().unwrap_or_default();
+            // Jangan biarkan join kedua menimpa identitas receiver yang sudah
+            // terdaftar (spoofing/eviction di sisi sender).
+            if inner.receivers.contains_key(&id) {
+                eprintln!("receiverJoined duplikat diabaikan: {id}");
+                return;
+            }
             let receiver = ReceiverView {
-                device_id: device_id.clone(),
+                device_id: Some(id.clone()),
                 device_name: device_name.clone(),
                 audio_supported: caps.map(|c| c.audio).unwrap_or(false),
             };
             inner.receivers.insert(id.clone(), receiver);
-            inner.receiver_caps.insert(id, caps);
+            inner.receiver_caps.insert(id.clone(), caps);
+            drop(inner);
             let _ = app.emit(
                 "receiver-joined",
                 serde_json::json!({
-                    "deviceId": device_id,
+                    "deviceId": id,
                     "deviceName": device_name,
                     "audioSupported": caps.map(|c| c.audio).unwrap_or(false),
                 }),
@@ -495,7 +511,23 @@ async fn handle_session_event(app: &AppHandle, ev: SessionEvent) {
             inner.receivers.remove(&device_id);
             inner.receiver_caps.remove(&device_id);
             inner.streaming_receivers.remove(&device_id);
-            if inner.streaming_receivers.is_empty() && inner.mirror.state != MirrorState::Idle {
+            // Hanya hentikan sesi bila receiver yang putus adalah target
+            // aktif dan tidak ada target lain yang masih terhubung.
+            let targets_disconnected = match inner.active_settings.as_ref() {
+                Some(settings) if inner.mirror.state != MirrorState::Idle => {
+                    let targets: Vec<String> = if settings.receiver_ids.is_empty() {
+                        vec![settings.receiver_id.clone()]
+                    } else {
+                        settings.receiver_ids.clone()
+                    };
+                    targets.iter().any(|target| target == &device_id)
+                        && !targets
+                            .iter()
+                            .any(|target| inner.receivers.contains_key(target))
+                }
+                _ => false,
+            };
+            if targets_disconnected {
                 inner.active_settings = None;
                 inner.mirror = MirrorStatus {
                     state: MirrorState::Idle,
@@ -943,13 +975,34 @@ fn validate_share_settings(
                 );
             }
         }
-        DisplayMode::Extended { .. } => {
+        DisplayMode::Extended {
+            width,
+            height,
+            refresh_hz,
+        } => {
             // Fitur eksperimental: hanya bila backend layar tambahan tersedia.
             if !virtual_display.available {
                 return Err(virtual_display
                     .reason
                     .clone()
                     .unwrap_or_else(|| "Layar tambahan belum tersedia di versi ini".to_string()));
+            }
+            if *width == 0
+                || *height == 0
+                || *width > wdt_core::encode::ENCODER_MAX_WIDTH
+                || *height > wdt_core::encode::ENCODER_MAX_HEIGHT
+            {
+                return Err(format!(
+                    "Dimensi layar tambahan harus 1..{}×1..{} piksel",
+                    wdt_core::encode::ENCODER_MAX_WIDTH,
+                    wdt_core::encode::ENCODER_MAX_HEIGHT
+                ));
+            }
+            if *refresh_hz == 0 || *refresh_hz > wdt_core::encode::ENCODER_MAX_FPS {
+                return Err(format!(
+                    "Refresh rate layar tambahan harus 1..{} Hz",
+                    wdt_core::encode::ENCODER_MAX_FPS
+                ));
             }
         }
     }

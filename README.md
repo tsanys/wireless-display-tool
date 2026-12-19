@@ -85,12 +85,23 @@ Grab the latest from the [Releases page](https://github.com/tsanys/wireless-disp
 | Windows x64 | `wdt-sender-<tag>-windows-x64-setup.exe` | Run the installer (NSIS). |
 | Android TV / Google TV | `wdt-receiver-<tag>-android.apk` | `adb install -r <apk>` (sideload). |
 
-> **Artifacts are currently unsigned (adhoc).**
-> - **macOS:** Gatekeeper will warn → right-click the app → **Open**, or run
->   `xattr -dr com.apple.quarantine "/Applications/Wireless Display Sender.app"`.
-> - **Windows:** SmartScreen may warn → **More info** → **Run anyway**.
+> **Artifacts are currently unsigned (adhoc).** Do not disable Gatekeeper or
+> SmartScreen protections to run them.
+> - First verify the download against the published `SHA256SUMS` and build
+>   provenance (see [RELEASE.md](RELEASE.md#verifikasi-manual-artefak)); if either
+>   check fails, delete the file and do not run it.
+> - **macOS:** Gatekeeper will report the app as from an unidentified developer.
+>   Wait for a signed/notarized release or build from source; do not strip the
+>   quarantine attribute.
+> - **Windows:** SmartScreen may warn about an unrecognized app. Only continue
+>   after provenance and hash verification pass, or build from source.
 > - **Android:** the APK is **debug-signed** so it installs via sideload but is
 >   not suitable for Play Store.
+>
+> **Signaling is unencrypted (`ws://`) on the local network.** Media is protected
+> by WebRTC DTLS/SRTP, but the pairing token, SDP, and ICE metadata are not
+> encrypted. Use WDT only on a trusted local network; see
+> [SECURITY.md](SECURITY.md#threat-modelscope).
 >
 > See [RELEASE.md](RELEASE.md) for the signing roadmap and release process.
 
@@ -117,6 +128,10 @@ Grab the latest from the [Releases page](https://github.com/tsanys/wireless-disp
   hardware WebRTC decode).
 
 **Network notes (real-world LANs)**
+
+> Signaling uses plain `ws://` between the TV and the laptop on the LAN, and the
+> embedded server binds on all interfaces. Run WDT only on a trusted home/office
+> LAN; do not expose port 8420 to untrusted networks or the public internet.
 
 - mDNS works across Wi-Fi bands and Ethernet on the same router/subnet.
 - mDNS generally does **not** cross VLANs/subnets (e.g. a separate guest Wi-Fi) —

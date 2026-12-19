@@ -9,6 +9,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Client WebSocket signaling (receiver).
@@ -33,7 +34,13 @@ class SignalingClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    private val pendingLock = Any()
+    private val pendingMessages = ArrayDeque<ServerMsg>()
+    private val dispatchScheduled = AtomicBoolean(false)
 
     private var webSocket: WebSocket? = null
     private var helloSent = false
@@ -48,6 +55,15 @@ class SignalingClient(
      * @param deviceId label TV (opsional).
      */
     fun connect(host: String, port: Int, token: String, deviceId: String?, deviceName: String?) {
+        // v1: ws:// tanpa TLS adalah batasan LAN tepercaya yang terdokumentasi
+        // di SECURITY.md. Host/port tetap divalidasi agar URL tidak rusak.
+        if (host.isBlank() || host.any(Char::isWhitespace) || host.any { c -> Character.isISOControl(c) } ||
+            port !in 1..65535
+        ) {
+            Log.w(TAG, "host/port signaling tidak valid")
+            main.post { onError("invalidAddress", "Alamat signaling tidak valid") }
+            return
+        }
         val url = "ws://$host:$port${Protocol.WS_PATH}"
         Log.i(TAG, "connect $url")
         closedByUs = false
@@ -74,6 +90,7 @@ class SignalingClient(
     /** Tutup sesi dengan sopan (kirim bye). */
     fun close(reason: String? = null) {
         closedByUs = true
+        clearPendingMessages()
         runCatching {
             send(ServerMsgParser.encode(ByeOut(reason = reason)))
             webSocket?.close(1000, reason)
@@ -84,8 +101,13 @@ class SignalingClient(
     /** Tutup tanpa handshake (dipakai teardown Activity). */
     fun shutdown() {
         closedByUs = true
+        clearPendingMessages()
         webSocket?.cancel()
         webSocket = null
+    }
+
+    private fun clearPendingMessages() {
+        synchronized(pendingLock) { pendingMessages.clear() }
     }
 
     private fun send(json: String): Boolean {
@@ -114,23 +136,18 @@ class SignalingClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            val msg = ServerMsgParser.parse(text)
-            if (msg == null) {
-                Log.w(TAG, "pesan tak dikenal: $text")
+            if (text.length > Protocol.MAX_MESSAGE_BYTES ||
+                text.toByteArray(Charsets.UTF_8).size > Protocol.MAX_MESSAGE_BYTES
+            ) {
+                Log.w(TAG, "pesan terlalu besar (${text.length} char); diabaikan")
                 return
             }
-            main.post {
-                when (msg) {
-                    is ServerMsg.HelloOk -> onHelloOk(msg.server)
-                    is ServerMsg.Offer -> onOffer(msg.sdp)
-                    is ServerMsg.Ice -> onIce(msg.candidate)
-                    is ServerMsg.SessionConfig -> onSessionConfig(msg.audio)
-                    is ServerMsg.RemoteInputState -> onRemoteInputState(msg.enabled)
-                    is ServerMsg.ErrorMsg -> onError(msg.code, msg.message)
-                    is ServerMsg.Bye -> onClosed(msg.reason)
-                    is ServerMsg.Unknown -> Log.d(TAG, "abaikan tipe: ${msg.type}")
-                }
+            val msg = ServerMsgParser.parse(text)
+            if (msg == null) {
+                Log.w(TAG, "pesan tak dikenal: ${text.take(160)}")
+                return
             }
+            enqueueMessage(msg)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -151,7 +168,50 @@ class SignalingClient(
         }
     }
 
+    private fun enqueueMessage(msg: ServerMsg) {
+        synchronized(pendingLock) {
+            if (pendingMessages.size >= MAX_PENDING_MESSAGES) {
+                Log.w(TAG, "antrean callback penuh; pesan ${msg::class.simpleName} dibuang")
+                return
+            }
+            pendingMessages.addLast(msg)
+        }
+        if (dispatchScheduled.compareAndSet(false, true)) {
+            if (!main.post { drainPending() }) {
+                dispatchScheduled.set(false)
+            }
+        }
+    }
+
+    private fun drainPending() {
+        while (true) {
+            val msg = synchronized(pendingLock) {
+                if (pendingMessages.isEmpty()) {
+                    dispatchScheduled.set(false)
+                    null
+                } else {
+                    pendingMessages.removeFirst()
+                }
+            } ?: return
+            dispatch(msg)
+        }
+    }
+
+    private fun dispatch(msg: ServerMsg) {
+        when (msg) {
+            is ServerMsg.HelloOk -> onHelloOk(msg.server)
+            is ServerMsg.Offer -> onOffer(msg.sdp)
+            is ServerMsg.Ice -> onIce(msg.candidate)
+            is ServerMsg.SessionConfig -> onSessionConfig(msg.audio)
+            is ServerMsg.RemoteInputState -> onRemoteInputState(msg.enabled)
+            is ServerMsg.ErrorMsg -> onError(msg.code, msg.message)
+            is ServerMsg.Bye -> onClosed(msg.reason)
+            is ServerMsg.Unknown -> Log.d(TAG, "abaikan tipe: ${msg.type}")
+        }
+    }
+
     companion object {
         private const val TAG = "SignalingClient"
+        private const val MAX_PENDING_MESSAGES = 32
     }
 }

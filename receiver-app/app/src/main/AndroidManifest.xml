@@ -24,9 +24,10 @@
 
     <!-- usesCleartextTraffic: signaling memakai ws:// (bukan wss://) sesuai
          docs/SIGNALING_PROTOCOL.md; sejak Android 9 cleartext diblokir default.
-         Tradeoff MVP LAN-only: trafik signaling tidak terenkripsi, sedangkan
-         media WebRTC tetap terenkripsi (DTLS/SRTP). Bila kelak mendukung
-         jaringan tidak tepercaya, ganti ke wss:// + sertifikat.
+         Batasan keamanan yang didokumentasikan di SECURITY.md: hanya untuk LAN
+         tepercaya karena token/SDP/ICE signaling tidak terenkripsi, sedangkan
+         media WebRTC tetap terenkripsi (DTLS/SRTP). Jangan dipakai di jaringan
+         publik/tidak tepercaya sampai dukungan wss:// + sertifikat ada.
          tools:targetApi="m" — atribut hanya berlaku API 23+; di API 21-22
          cleartext memang tidak diblokir. -->
     <application

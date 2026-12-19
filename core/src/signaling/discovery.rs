@@ -3,9 +3,31 @@
 //! Mengiklankan `_wdt._tcp.local.` dengan TXT `proto` + `ver` sesuai
 //! `docs/SIGNALING_PROTOCOL.md`.
 
-use mdns_sd::{ServiceDaemon, ServiceInfo};
+use mdns_sd::{Error as MdnsError, ServiceDaemon, ServiceInfo};
 
 use super::protocol::{MDNS_SERVICE_TYPE, PROTO_VERSION};
+
+const MAX_INSTANCE_BYTES: usize = 63;
+const MAX_DEVICE_ID_BYTES: usize = 64;
+const MAX_DISPLAY_NAME_BYTES: usize = 64;
+
+fn validate_component(field: &str, value: &str, max_bytes: usize) -> Result<(), MdnsError> {
+    if value.is_empty() {
+        return Err(MdnsError::Msg(format!("{field} tidak boleh kosong")));
+    }
+    if value.len() > max_bytes {
+        return Err(MdnsError::Msg(format!(
+            "{field} terlalu panjang ({} byte, maks {max_bytes})",
+            value.len()
+        )));
+    }
+    if value.chars().any(|c| c.is_control()) {
+        return Err(MdnsError::Msg(format!(
+            "{field} mengandung karakter kontrol"
+        )));
+    }
+    Ok(())
+}
 
 /// Handle iklan mDNS yang aktif; drop = unregister otomatis.
 pub struct MdnsAdvert {
@@ -22,6 +44,8 @@ impl MdnsAdvert {
         ip: &str,
         port: u16,
     ) -> Result<Self, mdns_sd::Error> {
+        validate_component("instance", instance, MAX_INSTANCE_BYTES)?;
+        validate_component("host", host, 255)?;
         let daemon = ServiceDaemon::new()?;
         let props = [
             ("proto", PROTO_VERSION.to_string()),
@@ -45,6 +69,10 @@ impl MdnsAdvert {
         device_id: &str,
         display_name: &str,
     ) -> Result<Self, mdns_sd::Error> {
+        validate_component("instance", instance, MAX_INSTANCE_BYTES)?;
+        validate_component("host", host, 255)?;
+        validate_component("device_id", device_id, MAX_DEVICE_ID_BYTES)?;
+        validate_component("display_name", display_name, MAX_DISPLAY_NAME_BYTES)?;
         let daemon = ServiceDaemon::new()?;
         let props = [
             ("proto", PROTO_VERSION.to_string()),

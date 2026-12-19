@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-19
+
+Security patch release.
+
+### Security
+
+- Hardened the embedded signaling server: per-run sender authentication token
+  restricted to loopback, rejection of browser-origin upgrades, constant-time
+  pairing token checks with per-IP throttling/banning, bounded per-peer outbox
+  and WebSocket frame sizes, handshake timeout, and input sanitization.
+- Rejected duplicate/empty receiver identities instead of allowing connection
+  eviction or spoofing; scoped sender mirror teardown to active target TVs.
+- Hardened the Android receiver: confirmed sender endpoint display and identity
+  binding, bounded NSD discovery maps/queues with resolve rate limiting,
+  bounded/validated pending ICE candidates, signaling message size limits,
+  socket timeouts, and coalesced main-thread dispatch.
+- Hardened the sender app: DOM-based safe receiver rendering, Tauri CSP enabled
+  with `withGlobalTauri` disabled, and Extended display parameter validation.
+- Hardened core encoding/discovery: macOS frame stride/buffer validation with
+  RAII pixel-buffer unlock, Windows encoder parameter validation, bounded
+  encode/flush drains and renegotiations, safe output-sample reading, and mDNS
+  TXT/instance validation.
+- Documented the cleartext `ws://` signaling limitation for trusted-LAN use and
+  removed Gatekeeper/SmartScreen bypass recommendations from release docs.
+
+### Added
+
+- Build provenance attestations for release artifacts and verification steps
+  using `gh attestation verify`.
+
+### Fixed
+
+- Receiver UI now displays the resolved sender `host:port` and asks the user to
+  re-select if the endpoint changes before connecting.
+
 ## [0.1.3] - 2026-12-13
 
 ### Added
@@ -127,7 +162,8 @@ Android TV over the LAN via WebRTC.
 - Extended display remains experimental (macOS virtual display).
 - TalkBack and glass-to-glass lip-sync are not yet verified.
 
-[Unreleased]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/tsanys/wireless-display-tool/compare/v0.1.0...v0.1.1

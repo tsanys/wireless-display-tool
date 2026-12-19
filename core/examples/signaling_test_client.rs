@@ -2,8 +2,8 @@
 //!
 //! Terminal 1 (server demo, catat token):
 //!     cargo run -p wdt-core --example signaling_server_demo 8431
-//! Terminal 2:
-//!     cargo run -p wdt-core --example signaling_test_client -- --role sender --url ws://127.0.0.1:8431/ws
+//! Terminal 2 (sertakan senderToken yang dicetak demo):
+//!     cargo run -p wdt-core --example signaling_test_client -- --role sender --url 'ws://127.0.0.1:8431/ws?senderToken=<TOKEN>'
 //! Terminal 3:
 //!     cargo run -p wdt-core --example signaling_test_client -- --role receiver --url ws://127.0.0.1:8431/ws --token <TOKEN>
 //!

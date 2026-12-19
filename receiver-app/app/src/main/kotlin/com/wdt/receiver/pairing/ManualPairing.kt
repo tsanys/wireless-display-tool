@@ -14,7 +14,12 @@ data class PairingInfo(
     val port: Int,
     val token: String,
 ) {
-    /** URL WebSocket signaling untuk info ini. */
+    /**
+     * URL WebSocket signaling untuk info ini.
+     *
+     * Catatan keamanan: v1 memakai `ws://` tanpa TLS (LAN tepercaya saja);
+     * lihat SECURITY.md. Token tidak pernah ditaruh di URL.
+     */
     fun wsUrl(): String = "ws://$host:$port${Protocol.WS_PATH}"
 
     /** String kanonik sesuai format dokumen (untuk verifikasi/echo). */

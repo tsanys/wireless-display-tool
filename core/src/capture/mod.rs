@@ -45,7 +45,18 @@ pub struct Frame {
 impl Frame {
     /// Validasi dasar konsistensi dimensi vs panjang buffer.
     pub fn validate(&self) -> Result<(), CaptureError> {
-        let expected = self.stride as usize * self.height as usize;
+        let row_bytes = (self.width as usize)
+            .checked_mul(self.format.bytes_per_pixel() as usize)
+            .ok_or_else(|| CaptureError::Frame("lebar baris overflow".to_string()))?;
+        if (self.stride as usize) < row_bytes {
+            return Err(CaptureError::Frame(format!(
+                "stride {} lebih kecil dari lebar baris {}",
+                self.stride, row_bytes
+            )));
+        }
+        let expected = (self.stride as usize)
+            .checked_mul(self.height as usize)
+            .ok_or_else(|| CaptureError::Frame("stride*height overflow".to_string()))?;
         if self.data.len() < expected {
             return Err(CaptureError::Frame(format!(
                 "buffer terlalu kecil: {} byte untuk {}x{} stride {} (butuh {})",
@@ -54,13 +65,6 @@ impl Frame {
                 self.height,
                 self.stride,
                 expected
-            )));
-        }
-        if self.stride < self.width * self.format.bytes_per_pixel() {
-            return Err(CaptureError::Frame(format!(
-                "stride {} lebih kecil dari lebar baris {}",
-                self.stride,
-                self.width * self.format.bytes_per_pixel()
             )));
         }
         Ok(())

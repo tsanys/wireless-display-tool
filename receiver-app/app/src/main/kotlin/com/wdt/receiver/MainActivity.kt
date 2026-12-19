@@ -407,13 +407,25 @@ class MainActivity : Activity() {
         discoveredSenders = senders.sortedBy { it.displayName.lowercase() }
         val selectedKey = selectedSender?.stableKey()
         if (selectedKey != null) {
+            val previous = selectedSender
             val refreshed = discoveredSenders.firstOrNull { it.stableKey() == selectedKey }
             if (refreshed == null) {
-                val lostName = selectedSender?.displayName.orEmpty()
+                val lostName = previous?.displayName.orEmpty()
                 clearSenderSelection(requestFocus = false)
                 discoveryLabel.text = getString(R.string.selected_sender_lost_fmt, lostName)
+            } else if (previous != null &&
+                (refreshed.host != previous.host || refreshed.port != previous.port)
+            ) {
+                val lostName = previous.displayName
+                clearSenderSelection(requestFocus = false)
+                discoveryLabel.text = getString(R.string.selected_sender_changed_fmt, lostName)
             } else {
                 selectedSender = refreshed
+                selectedSenderText.text = getString(
+                    R.string.selected_sender_fmt,
+                    refreshed.displayName,
+                    refreshed.endpoint(),
+                )
                 return
             }
         }
@@ -426,7 +438,7 @@ class MainActivity : Activity() {
         for (sender in discoveredSenders) {
             val label = sender.displayName
             val btn = Button(this).apply {
-                text = getString(R.string.sender_available_fmt, label)
+                text = getString(R.string.sender_available_fmt, label, sender.endpoint())
                 isAllCaps = false
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -451,12 +463,18 @@ class MainActivity : Activity() {
 
     private fun SenderInfo.stableKey(): String = deviceId ?: instanceName
 
+    private fun SenderInfo.endpoint(): String = "$host:$port"
+
     private fun selectSender(sender: SenderInfo) {
         selectedSender = sender
         senderList.visibility = View.GONE
         btnRetry.visibility = View.GONE
         pairingSection.visibility = View.VISIBLE
-        selectedSenderText.text = getString(R.string.selected_sender_fmt, sender.displayName)
+        selectedSenderText.text = getString(
+            R.string.selected_sender_fmt,
+            sender.displayName,
+            sender.endpoint(),
+        )
         discoveryLabel.text = getString(R.string.token_hint)
         tokenInput.text?.clear()
         tokenInput.requestFocus()
@@ -481,13 +499,21 @@ class MainActivity : Activity() {
             clearSenderSelection(requestFocus = true)
             return
         }
+        val current = discoveredSenders.firstOrNull { it.stableKey() == sender.stableKey() }
+        if (current == null || current.host != sender.host || current.port != sender.port) {
+            val lostName = sender.displayName
+            clearSenderSelection(requestFocus = false)
+            discoveryLabel.text = getString(R.string.selected_sender_changed_fmt, lostName)
+            return
+        }
+        selectedSender = current
         val token = ManualPairing.parseTokenOnly(tokenInput.text?.toString().orEmpty())
         if (token == null) {
-            discoveryLabel.text = getString(R.string.pairing_token_prompt_fmt, sender.displayName)
+            discoveryLabel.text = getString(R.string.pairing_token_prompt_fmt, current.displayName)
             tokenInput.requestFocus()
             return
         }
-        connectTo(sender.host, sender.port, token, sender.displayName)
+        connectTo(current.host, current.port, token, current.displayName)
     }
 
     private fun connectManual() {
@@ -501,7 +527,7 @@ class MainActivity : Activity() {
                 host = result.info.host,
                 port = result.info.port,
                 token = result.info.token,
-                label = result.info.canonical(),
+                label = "${result.info.host}:${result.info.port}",
             )
         }
     }
