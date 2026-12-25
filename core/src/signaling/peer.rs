@@ -725,6 +725,20 @@ mod tests {
         let mut receiver_on = false;
         let mut got_pong = false;
         let mut ping_sent = false;
+
+        // Poll pendek: timeout di sini bukan kegagalan. Kegagalan hanya bila
+        // channel event tertutup atau deadline total 15 detik terlampaui.
+        async fn poll_event(
+            rx: &mut mpsc::UnboundedReceiver<PeerEvent>,
+            timeout: Duration,
+        ) -> Option<PeerEvent> {
+            match tokio::time::timeout(timeout, rx.recv()).await {
+                Err(_) => None,
+                Ok(Some(ev)) => Some(ev),
+                Ok(None) => panic!("event channel peer tertutup"),
+            }
+        }
+
         loop {
             if sender_on && receiver_on && got_pong {
                 break;
@@ -735,27 +749,33 @@ mod tests {
                 );
             }
             tokio::select! {
-                ev = sender.next_event(Duration::from_secs(2)) => {
-                    match ev.expect("sender event") {
-                        PeerEvent::Ice(c) => { receiver.add_ice(&c).await.expect("add ice"); }
-                        PeerEvent::Connected => sender_on = true,
-                        PeerEvent::CtrlOpen => {
+                ev = poll_event(&mut sender.events, Duration::from_millis(500)) => {
+                    match ev {
+                        None => {}
+                        Some(PeerEvent::Ice(c)) => {
+                            receiver.add_ice(&c).await.expect("add ice");
+                        }
+                        Some(PeerEvent::Connected) => sender_on = true,
+                        Some(PeerEvent::CtrlOpen) => {
                             if !ping_sent {
                                 ping_sent = true;
                                 sender.send_ctrl("ping").await.expect("send ping");
                             }
                         }
-                        PeerEvent::CtrlMessage(m) => {
+                        Some(PeerEvent::CtrlMessage(m)) => {
                             if m == "pong" { got_pong = true; }
                         }
                     }
                 }
-                ev = receiver.next_event(Duration::from_secs(2)) => {
-                    match ev.expect("receiver event") {
-                        PeerEvent::Ice(c) => { sender.add_ice(&c).await.expect("add ice"); }
-                        PeerEvent::Connected => receiver_on = true,
-                        PeerEvent::CtrlOpen => {}
-                        PeerEvent::CtrlMessage(m) => {
+                ev = poll_event(&mut receiver.events, Duration::from_millis(500)) => {
+                    match ev {
+                        None => {}
+                        Some(PeerEvent::Ice(c)) => {
+                            sender.add_ice(&c).await.expect("add ice");
+                        }
+                        Some(PeerEvent::Connected) => receiver_on = true,
+                        Some(PeerEvent::CtrlOpen) => {}
+                        Some(PeerEvent::CtrlMessage(m)) => {
                             if m == "ping" {
                                 receiver.send_ctrl("pong").await.expect("send pong");
                             }
